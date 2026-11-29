@@ -5,7 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>AeroShare Multi-Tool</title>
     <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+   <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
     <script src="https://cdn.jsdelivr.net/npm/exifr/dist/lite.umd.js"></script>
@@ -210,12 +211,44 @@
                                 <button id="scan-qr-btn" class="bg-slate-700 hover:bg-slate-800 text-white px-4 py-3 rounded-xl shadow-md transition-all flex items-center justify-center shrink-0" title="QRコードをスキャン"><i class="fas fa-camera"></i></button>
                                 <button id="connect-btn" class="bg-gradient-to-r from-indigo-500 to-blue-600 hover:from-indigo-600 hover:to-blue-700 text-white px-5 py-3 rounded-xl text-sm font-bold shadow-lg shadow-indigo-200 transition-all shrink-0">接続</button>
                             </div>
+                            <div class="flex items-center justify-between gap-2 mt-2.5">
+                                <span class="text-[11px] font-bold text-slate-500">接続方式</span>
+                                <select id="connect-mode-select" class="bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-[11px] font-bold text-slate-700">
+                                    <option value="auto">自動 (P2P優先 → 失敗時E2EEリレー)</option>
+                                    <option value="p2p">P2P (WebRTC) のみ</option>
+                                    <option value="relay">E2EEリレー優先 (学校/職場/4G向け)</option>
+                                </select>
+                            </div>
                             <p id="connection-status" class="text-xs mt-2 text-slate-500 font-medium min-h-[1rem]"></p>
                         </div>
                         <div class="flex-1 flex flex-col min-h-0 bg-white/40 rounded-2xl p-4 border border-white shadow-inner">
                             <h3 class="text-xs font-bold text-slate-500 mb-3 uppercase tracking-wider flex items-center gap-2 shrink-0"><i class="far fa-clock"></i> 最近のデバイス</h3>
                             <ul id="nearby-list" class="flex-1 overflow-y-auto space-y-2 pr-1"></ul>
                         </div>
+                        <details class="bg-white/60 rounded-2xl p-4 border border-white shadow-sm shrink-0">
+                            <summary class="text-xs font-extrabold text-slate-600 cursor-pointer flex items-center justify-between">
+                                <span><i class="fas fa-server text-indigo-500 mr-1.5"></i>中継サーバー (TURN) 設定・接続診断</span>
+                                <span id="turn-status-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-600">未設定</span>
+                            </summary>
+                            <div class="mt-3 space-y-2.5 text-xs">
+                                <div class="flex gap-2">
+                                    <input type="text" id="turn-api-input" placeholder="Metered認証URL または ICE JSON を貼付" class="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-[11px] min-w-0">
+                                    <button type="button" onclick="applyTurnFromApiOrJson()" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold shrink-0">読込・保存</button>
+                                </div>
+                                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                    <input type="text" id="turn-url-input" placeholder="turn:host:port" class="px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-[11px]">
+                                    <input type="text" id="turn-user-input" placeholder="Username" class="px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-[11px]">
+                                    <input type="password" id="turn-cred-input" placeholder="Credential" class="px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono text-[11px]">
+                                </div>
+                                <div class="flex gap-2">
+                                    <button type="button" onclick="saveManualTurnConfig()" class="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl font-bold">手動保存</button>
+                                    <button type="button" onclick="clearTurnConfig()" class="px-3.5 py-2 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl font-bold">消去</button>
+                                </div>
+                                <div id="ice-diag-log" class="bg-slate-900 text-slate-200 font-mono text-[10px] p-2.5 rounded-xl max-h-28 overflow-y-auto space-y-0.5">
+                                    <div>接続診断ログ: 待機中</div>
+                                </div>
+                            </div>
+                        </details>
                     </div>
                     <div id="connect-active-view" class="hidden flex-col flex-1 min-h-0 bg-white/60 rounded-2xl border border-white shadow-sm overflow-hidden relative w-full">
                         <div class="bg-white/80 backdrop-blur-sm p-4 flex justify-between items-center border-b border-slate-100 z-10 shadow-sm shrink-0">
@@ -2216,46 +2249,34 @@
     </script>
 <<!-- 各種ツール＆AeroShare（前半：画像・ホワイトボード） -->
     <script>
-    const DEFAULT_PEER_ICE_SERVERS = [
+   const DEFAULT_PEER_ICE_SERVERS = [
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun2.l.google.com:19302' },
-        { urls: 'stun:stun3.l.google.com:19302' },
-        { urls: 'stun:stun4.l.google.com:19302' },
-        {
-            urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
-            username: 'peerjs',
-            credential: 'peerjsp'
-        }
+        { urls: 'stun:stun.cloudflare.com:3478' }
     ];
     const PEER_TURN_STORAGE_KEY = 'aeroshareTurnConfig';
 
     function loadPeerTurnConfig() {
         try {
-            const config = JSON.parse(localStorage.getItem(PEER_TURN_STORAGE_KEY) || 'null');
-            if (!config || !Array.isArray(config.urls) || !config.urls.length ||
-                !config.urls.every(url => typeof url === 'string' && /^turns?:/i.test(url)) ||
-                typeof config.username !== 'string' || typeof config.credential !== 'string' ||
-                !config.username || !config.credential) return null;
-            return config;
-        } catch (_) {
-            return null;
-        }
+            const raw = JSON.parse(localStorage.getItem(PEER_TURN_STORAGE_KEY) || 'null');
+            if (!raw) return null;
+            const list = Array.isArray(raw) ? raw : [raw];
+            const valid = list.filter(item => {
+                if (!item || !item.urls) return false;
+                const urls = Array.isArray(item.urls) ? item.urls : [item.urls];
+                return urls.length > 0 && urls.every(u => typeof u === 'string' && /^(stuns?|turns?):/i.test(u));
+            });
+            return valid.length ? valid : null;
+        } catch (_) { return null; }
     }
 
     function getPeerIceServers() {
-        const defaultFromLib = (typeof peerjs !== 'undefined' && peerjs.util && peerjs.util.defaultConfig && Array.isArray(peerjs.util.defaultConfig.iceServers))
-            ? peerjs.util.defaultConfig.iceServers
-            : [];
-        const base = [...DEFAULT_PEER_ICE_SERVERS, ...defaultFromLib];
-        const turn = loadPeerTurnConfig();
-        return turn
-            ? [...base, { urls: turn.urls, username: turn.username, credential: turn.credential }]
-            : base;
+        const turnList = loadPeerTurnConfig();
+        return turnList ? [...DEFAULT_PEER_ICE_SERVERS, ...turnList] : [...DEFAULT_PEER_ICE_SERVERS];
     }
 
     function getPeerOptions(debug) {
-        return { debug, config: { iceServers: getPeerIceServers(), iceCandidatePoolSize: 4 } };
+        return { debug, pingInterval: 5000, config: { iceServers: getPeerIceServers(), iceCandidatePoolSize: 4 } };
     }
 
     function generateNewId() { return Math.random().toString(36).substring(2, 8).toUpperCase(); }
@@ -3356,7 +3377,7 @@
         } catch (e) { console.error(e); }
     })();
     </script>
-    <!-- 各種ツール＆AeroShare（後半：音声・単位・時計・QR・文字数・AeroShare接続安定化版） -->
+   <!-- 各種ツール＆AeroShare（後半：音声・単位・時計・QR・文字数・フル強化版AeroShare） -->
     <script>
     // ==========================================
     // ツール5: 音声文字起こし＆テキスト読み上げ
@@ -3458,22 +3479,12 @@
         if (keys.length > 1) toSel.selectedIndex = 1;
         convertUnits();
     }
-    function swapUnits() {
-        const f = document.getElementById('unit-from-select'), t = document.getElementById('unit-to-select'), tmp = f.value;
-        f.value = t.value; t.value = tmp; convertUnits();
-    }
+    function swapUnits() { const f = document.getElementById('unit-from-select'), t = document.getElementById('unit-to-select'), tmp = f.value; f.value = t.value; t.value = tmp; convertUnits(); }
     function convertSingleUnit(val, cat, from, to) {
-        if (UNIT_DATA[cat].isTemp) {
-            let c = from === 'C' ? val : (from === 'F' ? (val - 32) * 5 / 9 : val - 273.15);
-            return to === 'C' ? c : (to === 'F' ? c * 9 / 5 + 32 : c + 273.15);
-        }
+        if (UNIT_DATA[cat].isTemp) { let c = from === 'C' ? val : (from === 'F' ? (val - 32) * 5 / 9 : val - 273.15); return to === 'C' ? c : (to === 'F' ? c * 9 / 5 + 32 : c + 273.15); }
         const u = UNIT_DATA[cat].units; return (val * u[from].f) / u[to].f;
     }
-    function formatUnitNum(n) {
-        if (!isFinite(n)) return '-'; if (Math.abs(n) === 0) return '0';
-        if (Math.abs(n) >= 1e9 || Math.abs(n) < 1e-5) return n.toExponential(4);
-        return String(parseFloat(n.toPrecision(8)));
-    }
+    function formatUnitNum(n) { if (!isFinite(n)) return '-'; if (Math.abs(n) === 0) return '0'; if (Math.abs(n) >= 1e9 || Math.abs(n) < 1e-5) return n.toExponential(4); return String(parseFloat(n.toPrecision(8))); }
     function convertUnits() {
         const val = parseFloat(document.getElementById('unit-input-val').value), from = document.getElementById('unit-from-select').value, to = document.getElementById('unit-to-select').value;
         const resEl = document.getElementById('unit-result-val'), allEl = document.getElementById('unit-all-list');
@@ -3482,14 +3493,13 @@
         allEl.innerHTML = Object.entries(UNIT_DATA[currentUnitCat].units).map(([k, u]) => `<div class="p-3 rounded-xl border ${k === to ? 'bg-indigo-50/70 border-indigo-200' : 'bg-slate-50 border-slate-100'}"><div class="text-[10px] font-bold text-slate-400 truncate">${u.name}</div><div class="text-sm font-mono font-black text-slate-800 mt-0.5 truncate">${formatUnitNum(convertSingleUnit(val, currentUnitCat, from, k))}</div></div>`).join('');
     }
     (function initUnitConverter() {
-        const tabsEl = document.getElementById('unit-cat-tabs');
-        if (!tabsEl) return;
+        const tabsEl = document.getElementById('unit-cat-tabs'); if (!tabsEl) return;
         tabsEl.innerHTML = Object.entries(UNIT_DATA).map(([k, v]) => `<button onclick="setUnitCategory('${k}')" data-ucat="${k}" class="ucat-btn px-3.5 py-2 rounded-xl text-xs font-bold transition-all">${v.name}</button>`).join('');
         setUnitCategory('length');
     })();
 
     // ==========================================
-    // ツール7: 時計 (世界時計 / タイマー / ストップウォッチ)
+    // ツール7: 時計
     // ==========================================
     const WORLD_CITIES = [
         { city: '東京', country: '日本', tz: 'Asia/Tokyo' }, { city: 'ソウル', country: '韓国', tz: 'Asia/Seoul' },
@@ -3528,22 +3538,14 @@
 
     let timerTotalMs = 300000, timerRemMs = 300000, timerInterval = null, timerEndAt = 0, alarmInterval = null, alarmAudioCtx = null;
     let timerAlarmAudio = null, timerAlarmFileUrl = null, timerAlarmActive = false;
-    function formatTimerDisplay(ms) {
-        const ts = Math.max(0, Math.ceil(ms / 1000)), h = Math.floor(ts / 3600), m = Math.floor((ts % 3600) / 60), s = ts % 60;
-        return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-    }
+    function formatTimerDisplay(ms) { const ts = Math.max(0, Math.ceil(ms / 1000)), h = Math.floor(ts / 3600), m = Math.floor((ts % 3600) / 60), s = ts % 60; return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`; }
     function syncTimerInput() {
         if (timerInterval) return;
         const h = Math.max(0, parseInt(document.getElementById('tm-h').value) || 0), m = Math.max(0, Math.min(59, parseInt(document.getElementById('tm-m').value) || 0)), s = Math.max(0, Math.min(59, parseInt(document.getElementById('tm-s').value) || 0));
         timerTotalMs = (h * 3600 + m * 60 + s) * 1000; timerRemMs = timerTotalMs;
-        document.getElementById('tm-display').textContent = formatTimerDisplay(timerRemMs);
-        document.getElementById('tm-progress-bar').style.width = '100%';
+        document.getElementById('tm-display').textContent = formatTimerDisplay(timerRemMs); document.getElementById('tm-progress-bar').style.width = '100%';
     }
-    function setTimerPreset(sec) {
-        pauseTimer(); stopTimerAlarm();
-        document.getElementById('tm-h').value = Math.floor(sec / 3600); document.getElementById('tm-m').value = Math.floor((sec % 3600) / 60); document.getElementById('tm-s').value = sec % 60;
-        syncTimerInput();
-    }
+    function setTimerPreset(sec) { pauseTimer(); stopTimerAlarm(); document.getElementById('tm-h').value = Math.floor(sec / 3600); document.getElementById('tm-m').value = Math.floor((sec % 3600) / 60); document.getElementById('tm-s').value = sec % 60; syncTimerInput(); }
     function playBeep() {
         try {
             if (!alarmAudioCtx) alarmAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -3556,40 +3558,26 @@
     function loadTimerAlarmSound(event) {
         const input = event.target, file = input.files && input.files[0]; if (!file) return;
         if (file.type && !file.type.startsWith('audio/')) { input.value = ''; alert('音声ファイルを選択してください。'); return; }
-        stopTimerAlarm();
-        if (timerAlarmFileUrl) URL.revokeObjectURL(timerAlarmFileUrl);
-        timerAlarmFileUrl = URL.createObjectURL(file);
-        timerAlarmAudio = new Audio(timerAlarmFileUrl); timerAlarmAudio.preload = 'auto';
-        document.getElementById('tm-alarm-name').textContent = file.name;
-        document.getElementById('tm-alarm-preview-btn').disabled = false;
-        document.getElementById('tm-alarm-reset-btn').classList.remove('hidden');
+        stopTimerAlarm(); if (timerAlarmFileUrl) URL.revokeObjectURL(timerAlarmFileUrl);
+        timerAlarmFileUrl = URL.createObjectURL(file); timerAlarmAudio = new Audio(timerAlarmFileUrl); timerAlarmAudio.preload = 'auto';
+        document.getElementById('tm-alarm-name').textContent = file.name; document.getElementById('tm-alarm-preview-btn').disabled = false; document.getElementById('tm-alarm-reset-btn').classList.remove('hidden');
     }
     function previewTimerAlarmSound() {
         if (!timerAlarmAudio) return;
         stopTimerAlarm(); timerAlarmAudio.loop = false; timerAlarmAudio.currentTime = 0;
-        const playback = timerAlarmAudio.play();
-        if (playback) playback.catch(() => alert('選択した音声を再生できませんでした。別の音声ファイルをお試しください。'));
+        const p = timerAlarmAudio.play(); if (p) p.catch(() => alert('選択した音声を再生できませんでした。'));
     }
     function clearTimerAlarmSound() {
-        stopTimerAlarm();
-        if (timerAlarmFileUrl) URL.revokeObjectURL(timerAlarmFileUrl);
-        timerAlarmFileUrl = null; timerAlarmAudio = null;
-        document.getElementById('tm-alarm-file').value = '';
-        document.getElementById('tm-alarm-name').textContent = '標準の通知音';
-        document.getElementById('tm-alarm-preview-btn').disabled = true;
-        document.getElementById('tm-alarm-reset-btn').classList.add('hidden');
+        stopTimerAlarm(); if (timerAlarmFileUrl) URL.revokeObjectURL(timerAlarmFileUrl);
+        timerAlarmFileUrl = null; timerAlarmAudio = null; document.getElementById('tm-alarm-file').value = '';
+        document.getElementById('tm-alarm-name').textContent = '標準の通知音'; document.getElementById('tm-alarm-preview-btn').disabled = true; document.getElementById('tm-alarm-reset-btn').classList.add('hidden');
     }
     function startTimerAlarm() {
         timerAlarmActive = true;
         if (!timerAlarmAudio) { playBeep(); alarmInterval = setInterval(playBeep, 800); return; }
         timerAlarmAudio.loop = true; timerAlarmAudio.currentTime = 0;
-        const playback = timerAlarmAudio.play();
-        if (playback) playback.catch(() => {
-            if (!timerAlarmActive) return;
-            alert('アップロードした音声を再生できません。標準の通知音に切り替えます。');
-            timerAlarmAudio.pause(); timerAlarmAudio.loop = false;
-            playBeep(); alarmInterval = setInterval(playBeep, 800);
-        });
+        const p = timerAlarmAudio.play();
+        if (p) p.catch(() => { if (!timerAlarmActive) return; timerAlarmAudio.pause(); timerAlarmAudio.loop = false; playBeep(); alarmInterval = setInterval(playBeep, 800); });
     }
     function startTimer() {
         stopTimerAlarm(); if (timerRemMs <= 0) syncTimerInput(); if (timerRemMs <= 0) return;
@@ -3603,152 +3591,77 @@
             if (timerRemMs <= 0) {
                 clearInterval(timerInterval); timerInterval = null;
                 document.getElementById('tm-start-btn').classList.remove('hidden'); document.getElementById('tm-pause-btn').classList.add('hidden');
-                document.getElementById('tm-alarm-stop-btn').classList.remove('hidden');
-                startTimerAlarm();
+                document.getElementById('tm-alarm-stop-btn').classList.remove('hidden'); startTimerAlarm();
             }
         }, 100);
     }
     function pauseTimer() { if (timerInterval) { clearInterval(timerInterval); timerInterval = null; } document.getElementById('tm-start-btn').classList.remove('hidden'); document.getElementById('tm-pause-btn').classList.add('hidden'); }
     function resetTimer() { pauseTimer(); stopTimerAlarm(); syncTimerInput(); }
-    function stopTimerAlarm() {
-        timerAlarmActive = false;
-        if (alarmInterval) { clearInterval(alarmInterval); alarmInterval = null; }
-        if (timerAlarmAudio) { timerAlarmAudio.pause(); timerAlarmAudio.currentTime = 0; timerAlarmAudio.loop = false; }
-        document.getElementById('tm-alarm-stop-btn').classList.add('hidden');
-    }
+    function stopTimerAlarm() { timerAlarmActive = false; if (alarmInterval) { clearInterval(alarmInterval); alarmInterval = null; } if (timerAlarmAudio) { timerAlarmAudio.pause(); timerAlarmAudio.currentTime = 0; timerAlarmAudio.loop = false; } document.getElementById('tm-alarm-stop-btn').classList.add('hidden'); }
 
     let swRunning = false, swStartAt = 0, swElapsed = 0, swRaf = null, swLaps = [], swLapSequence = 1, swLastLapTotal = 0;
-    function formatSwTime(ms) {
-        const totalCs = Math.floor(ms / 10), cs = totalCs % 100, totalSec = Math.floor(totalCs / 100), s = totalSec % 60, m = Math.floor(totalSec / 60);
-        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
-    }
+    function formatSwTime(ms) { const tc = Math.floor(ms / 10), cs = tc % 100, ts = Math.floor(tc / 100), s = ts % 60, m = Math.floor(ts / 60); return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`; }
     function updateSwLoop() { if (!swRunning) return; document.getElementById('sw-display').textContent = formatSwTime(swElapsed + (performance.now() - swStartAt)); swRaf = requestAnimationFrame(updateSwLoop); }
     function toggleStopwatch() {
         const startBtn = document.getElementById('sw-start-btn'), lapBtn = document.getElementById('sw-lap-btn');
-        if (swRunning) {
-            swRunning = false; cancelAnimationFrame(swRaf); swElapsed += performance.now() - swStartAt;
-            startBtn.textContent = '再開'; startBtn.className = 'flex-1 py-3.5 bg-gradient-to-r from-indigo-500 to-blue-600 text-white rounded-xl font-bold text-sm shadow-md'; lapBtn.disabled = true;
-        } else {
-            swRunning = true; swStartAt = performance.now();
-            startBtn.textContent = '停止'; startBtn.className = 'flex-1 py-3.5 bg-red-500 hover:bg-red-600 text-white rounded-xl font-bold text-sm shadow-md'; lapBtn.disabled = false; updateSwLoop();
-        }
+        if (swRunning) { swRunning = false; cancelAnimationFrame(swRaf); swElapsed += performance.now() - swStartAt; startBtn.textContent = '再開'; startBtn.className = 'flex-1 py-3.5 bg-gradient-to-r from-indigo-500 to-blue-600 text-white rounded-xl font-bold text-sm shadow-md'; lapBtn.disabled = true; }
+        else { swRunning = true; swStartAt = performance.now(); startBtn.textContent = '停止'; startBtn.className = 'flex-1 py-3.5 bg-red-500 hover:bg-red-600 text-white rounded-xl font-bold text-sm shadow-md'; lapBtn.disabled = false; updateSwLoop(); }
     }
     function renderStopwatchLaps() {
-        document.getElementById('sw-laps-list').innerHTML = swLaps.map(lap => `<div class="grid grid-cols-[minmax(0,1fr)_auto_auto_auto] items-center gap-2 py-2.5 px-2 text-xs">
-            <input type="text" maxlength="40" aria-label="ラップ名" value="${escapeHtmlGlobal(lap.name)}" onchange="renameStopwatchLap(${lap.id}, this.value)" onkeydown="if(event.key==='Enter') this.blur()" class="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1 font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500/40">
-            <span class="whitespace-nowrap font-mono text-slate-600">+${formatSwTime(lap.lap)}</span>
-            <span class="whitespace-nowrap font-mono font-black text-indigo-600">${formatSwTime(lap.total)}</span>
-            <button type="button" aria-label="ラップを削除" title="ラップを削除" onclick="deleteStopwatchLap(${lap.id})" class="rounded-lg p-2 text-red-500 hover:bg-red-50"><i class="fas fa-trash"></i></button>
-        </div>`).join('');
+        document.getElementById('sw-laps-list').innerHTML = swLaps.map(lap => `<div class="grid grid-cols-[minmax(0,1fr)_auto_auto_auto] items-center gap-2 py-2.5 px-2 text-xs"><input type="text" maxlength="40" aria-label="ラップ名" value="${escapeHtmlGlobal(lap.name)}" onchange="renameStopwatchLap(${lap.id}, this.value)" onkeydown="if(event.key==='Enter') this.blur()" class="w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-1 font-bold text-slate-700"><span class="whitespace-nowrap font-mono text-slate-600">+${formatSwTime(lap.lap)}</span><span class="whitespace-nowrap font-mono font-black text-indigo-600">${formatSwTime(lap.total)}</span><button type="button" onclick="deleteStopwatchLap(${lap.id})" class="rounded-lg p-2 text-red-500 hover:bg-red-50"><i class="fas fa-trash"></i></button></div>`).join('');
     }
     function renameStopwatchLap(lapId, name) { const lap = swLaps.find(i => i.id === lapId); if (!lap) return; lap.name = String(name).trim().slice(0, 40) || `LAP ${lapId}`; renderStopwatchLaps(); }
     function deleteStopwatchLap(lapId) { swLaps = swLaps.filter(lap => lap.id !== lapId); renderStopwatchLaps(); }
-    function recordStopwatchLap() {
-        if (!swRunning) return;
-        const total = swElapsed + (performance.now() - swStartAt), lapTime = total - swLastLapTotal; swLastLapTotal = total;
-        const lapId = swLapSequence++; swLaps.unshift({ id: lapId, name: `LAP ${lapId}`, lap: lapTime, total }); renderStopwatchLaps();
-    }
-    function resetStopwatch() {
-        swRunning = false; cancelAnimationFrame(swRaf); swElapsed = 0; swLaps = []; swLapSequence = 1; swLastLapTotal = 0;
-        document.getElementById('sw-display').textContent = '00:00.00'; document.getElementById('sw-start-btn').textContent = '開始';
-        document.getElementById('sw-start-btn').className = 'flex-1 py-3.5 bg-gradient-to-r from-indigo-500 to-blue-600 text-white rounded-xl font-bold text-sm shadow-md';
-        document.getElementById('sw-lap-btn').disabled = true; document.getElementById('sw-laps-list').innerHTML = '';
-    }
+    function recordStopwatchLap() { if (!swRunning) return; const total = swElapsed + (performance.now() - swStartAt), lapTime = total - swLastLapTotal; swLastLapTotal = total; const lapId = swLapSequence++; swLaps.unshift({ id: lapId, name: `LAP ${lapId}`, lap: lapTime, total }); renderStopwatchLaps(); }
+    function resetStopwatch() { swRunning = false; cancelAnimationFrame(swRaf); swElapsed = 0; swLaps = []; swLapSequence = 1; swLastLapTotal = 0; document.getElementById('sw-display').textContent = '00:00.00'; document.getElementById('sw-start-btn').textContent = '開始'; document.getElementById('sw-start-btn').className = 'flex-1 py-3.5 bg-gradient-to-r from-indigo-500 to-blue-600 text-white rounded-xl font-bold text-sm shadow-md'; document.getElementById('sw-lap-btn').disabled = true; document.getElementById('sw-laps-list').innerHTML = ''; }
 
     // ==========================================
-    // ツール8: QR Maker
+    // ツール8 & 9 & 10: QR Maker / QR Reader / 文字数カウンター
     // ==========================================
     let qrMakerInstance = null;
     function generateQRMaker() {
         if (typeof QRCode === 'undefined') { alert('QRコード生成ライブラリの読み込みに失敗しています。'); return; }
-        const text = document.getElementById('qrmaker-input').value.trim(), container = document.getElementById('qrmaker-output');
-        const outContainer = document.getElementById('qrmaker-output-container'), emptyState = document.getElementById('qrmaker-empty-state');
+        const text = document.getElementById('qrmaker-input').value.trim(), container = document.getElementById('qrmaker-output'), outContainer = document.getElementById('qrmaker-output-container'), emptyState = document.getElementById('qrmaker-empty-state');
         if (!text) { alert('テキストまたはURLを入力してください。'); return; }
-        container.innerHTML = ''; if (emptyState) emptyState.classList.add('hidden');
-        outContainer.classList.remove('hidden'); outContainer.classList.add('flex');
+        container.innerHTML = ''; if (emptyState) emptyState.classList.add('hidden'); outContainer.classList.remove('hidden'); outContainer.classList.add('flex');
         qrMakerInstance = new QRCode(container, { text, width: 300, height: 300, colorDark: "#1e293b", colorLight: "#ffffff", correctLevel: QRCode.CorrectLevel.H });
     }
     function downloadQRMaker() {
         const img = document.querySelector('#qrmaker-output img'), canvas = document.querySelector('#qrmaker-output canvas');
-        const href = (img && img.src) ? img.src : (canvas ? canvas.toDataURL('image/png') : null);
-        if (!href) return;
-        const a = document.createElement('a'); a.href = href; a.download = 'qrcode.png';
-        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        const href = (img && img.src) ? img.src : (canvas ? canvas.toDataURL('image/png') : null); if (!href) return;
+        const a = document.createElement('a'); a.href = href; a.download = 'qrcode.png'; document.body.appendChild(a); a.click(); document.body.removeChild(a);
     }
 
-    // ==========================================
-    // ツール9: QR Reader
-    // ==========================================
     let dedicatedQrReader = null, currentQRFacingMode = "environment";
     function toggleDedicatedQRReader() {
         if (typeof Html5Qrcode === 'undefined') { alert('QR読み取りライブラリの読み込みに失敗しています。'); return; }
-        const readerContainer = document.getElementById('qrreader-video-container'), placeholder = document.getElementById('qrreader-video-placeholder');
-        const btn = document.getElementById('qrreader-btn'), btnText = document.getElementById('qrreader-btn-text'), switchBtn = document.getElementById('qrreader-switch-btn');
+        const rc = document.getElementById('qrreader-video-container'), ph = document.getElementById('qrreader-video-placeholder'), btn = document.getElementById('qrreader-btn'), btnText = document.getElementById('qrreader-btn-text'), swBtn = document.getElementById('qrreader-switch-btn');
         if (!dedicatedQrReader) dedicatedQrReader = new Html5Qrcode("qrreader-video");
-        if (readerContainer.classList.contains('hidden')) {
-            readerContainer.classList.remove('hidden'); readerContainer.classList.add('flex');
-            if (placeholder) placeholder.classList.add('hidden');
-            btnText.textContent = '停止'; btn.classList.replace('bg-slate-700', 'bg-red-500'); btn.classList.replace('hover:bg-slate-800', 'hover:bg-red-600');
-            switchBtn.classList.remove('hidden'); switchBtn.classList.add('flex');
+        if (rc.classList.contains('hidden')) {
+            rc.classList.remove('hidden'); rc.classList.add('flex'); if (ph) ph.classList.add('hidden');
+            btnText.textContent = '停止'; btn.classList.replace('bg-slate-700', 'bg-red-500'); btn.classList.replace('hover:bg-slate-800', 'hover:bg-red-600'); swBtn.classList.remove('hidden'); swBtn.classList.add('flex');
             dedicatedQrReader.start({ facingMode: currentQRFacingMode }, { fps: 10, qrbox: (vw, vh) => { const s = Math.floor(Math.min(vw, vh) * 0.8); return { width: s, height: s }; }, aspectRatio: 1.0 },
-                decodedText => {
-                    processQRResult(decodedText);
-                    dedicatedQrReader.stop().then(() => {
-                        readerContainer.classList.add('hidden'); readerContainer.classList.remove('flex');
-                        if (placeholder) placeholder.classList.remove('hidden');
-                        btnText.textContent = 'スキャン'; btn.classList.replace('bg-red-500', 'bg-slate-700'); btn.classList.replace('hover:bg-red-600', 'hover:bg-slate-800');
-                        switchBtn.classList.add('hidden'); switchBtn.classList.remove('flex');
-                    });
-                }, () => {}
-            ).catch(() => {
-                alert('カメラの起動に失敗しました。ブラウザのカメラ権限を許可してください。');
-                readerContainer.classList.add('hidden'); readerContainer.classList.remove('flex');
-                if (placeholder) placeholder.classList.remove('hidden');
-                btnText.textContent = 'スキャン'; btn.classList.replace('bg-red-500', 'bg-slate-700'); btn.classList.replace('hover:bg-red-600', 'hover:bg-slate-800');
-                switchBtn.classList.add('hidden'); switchBtn.classList.remove('flex');
-            });
+                decodedText => { processQRResult(decodedText); dedicatedQrReader.stop().then(() => { rc.classList.add('hidden'); rc.classList.remove('flex'); if (ph) ph.classList.remove('hidden'); btnText.textContent = 'スキャン'; btn.classList.replace('bg-red-500', 'bg-slate-700'); btn.classList.replace('hover:bg-red-600', 'hover:bg-slate-800'); swBtn.classList.add('hidden'); swBtn.classList.remove('flex'); }); }, () => {}
+            ).catch(() => { alert('カメラの起動に失敗しました。ブラウザのカメラ権限を許可してください。'); rc.classList.add('hidden'); rc.classList.remove('flex'); if (ph) ph.classList.remove('hidden'); btnText.textContent = 'スキャン'; btn.classList.replace('bg-red-500', 'bg-slate-700'); btn.classList.replace('hover:bg-red-600', 'hover:bg-slate-800'); swBtn.classList.add('hidden'); swBtn.classList.remove('flex'); });
         } else {
-            dedicatedQrReader.stop().then(() => {
-                readerContainer.classList.add('hidden'); readerContainer.classList.remove('flex');
-                if (placeholder) placeholder.classList.remove('hidden');
-                btnText.textContent = 'スキャン'; btn.classList.replace('bg-red-500', 'bg-slate-700'); btn.classList.replace('hover:bg-red-600', 'hover:bg-slate-800');
-                switchBtn.classList.add('hidden'); switchBtn.classList.remove('flex');
-            }).catch(() => {});
+            dedicatedQrReader.stop().then(() => { rc.classList.add('hidden'); rc.classList.remove('flex'); if (ph) ph.classList.remove('hidden'); btnText.textContent = 'スキャン'; btn.classList.replace('bg-red-500', 'bg-slate-700'); btn.classList.replace('hover:bg-red-600', 'hover:bg-slate-800'); swBtn.classList.add('hidden'); swBtn.classList.remove('flex'); }).catch(() => {});
         }
     }
     function processQRResult(text) {
-        document.getElementById('qrreader-result').value = text;
-        const linkBtn = document.getElementById('qrreader-link-btn');
-        if (text.startsWith('http://') || text.startsWith('https://')) { linkBtn.href = text; linkBtn.classList.remove('hidden'); linkBtn.classList.add('flex'); }
-        else { linkBtn.classList.add('hidden'); linkBtn.classList.remove('flex'); }
+        document.getElementById('qrreader-result').value = text; const linkBtn = document.getElementById('qrreader-link-btn');
+        if (text.startsWith('http://') || text.startsWith('https://')) { linkBtn.href = text; linkBtn.classList.remove('hidden'); linkBtn.classList.add('flex'); } else { linkBtn.classList.add('hidden'); linkBtn.classList.remove('flex'); }
     }
-    function switchQRCamera() {
-        if (dedicatedQrReader && dedicatedQrReader.isScanning) {
-            dedicatedQrReader.stop().then(() => {
-                currentQRFacingMode = currentQRFacingMode === "environment" ? "user" : "environment";
-                document.getElementById('qrreader-video-container').classList.add('hidden'); toggleDedicatedQRReader();
-            }).catch(() => {});
-        }
-    }
+    function switchQRCamera() { if (dedicatedQrReader && dedicatedQrReader.isScanning) dedicatedQrReader.stop().then(() => { currentQRFacingMode = currentQRFacingMode === "environment" ? "user" : "environment"; document.getElementById('qrreader-video-container').classList.add('hidden'); toggleDedicatedQRReader(); }).catch(() => {}); }
     function scanQRFromFile(event) {
         const file = event.target.files[0]; if (!file) return;
         if (typeof Html5Qrcode === 'undefined') { alert('QR読み取りライブラリの読み込みに失敗しています。'); return; }
         if (!dedicatedQrReader) dedicatedQrReader = new Html5Qrcode("qrreader-video");
         const exec = () => dedicatedQrReader.scanFile(file, true).then(t => { processQRResult(t); event.target.value = ''; }).catch(() => { alert('画像からQRコードが見つかりませんでした。'); event.target.value = ''; });
-        if (dedicatedQrReader.isScanning) {
-            dedicatedQrReader.stop().then(() => {
-                document.getElementById('qrreader-video-container').classList.add('hidden'); document.getElementById('qrreader-video-container').classList.remove('flex');
-                document.getElementById('qrreader-video-placeholder').classList.remove('hidden');
-                document.getElementById('qrreader-btn-text').textContent = 'スキャン'; document.getElementById('qrreader-btn').classList.replace('bg-red-500', 'bg-slate-700');
-                document.getElementById('qrreader-switch-btn').classList.add('hidden'); exec();
-            }).catch(exec);
-        } else exec();
+        if (dedicatedQrReader.isScanning) dedicatedQrReader.stop().then(() => { document.getElementById('qrreader-video-container').classList.add('hidden'); document.getElementById('qrreader-video-container').classList.remove('flex'); document.getElementById('qrreader-video-placeholder').classList.remove('hidden'); document.getElementById('qrreader-btn-text').textContent = 'スキャン'; document.getElementById('qrreader-btn').classList.replace('bg-red-500', 'bg-slate-700'); document.getElementById('qrreader-switch-btn').classList.add('hidden'); exec(); }).catch(exec);
+        else exec();
     }
     function copyQRResult() { const t = document.getElementById('qrreader-result').value; if (t) navigator.clipboard.writeText(t).then(() => alert('結果をコピーしました。')); }
 
-    // ==========================================
-    // ツール10: 文字数カウンター
-    // ==========================================
     function updateTextCounts() {
         const text = document.getElementById('counter-input').value;
         document.getElementById('counter-char-count').textContent = text.length.toLocaleString();
@@ -3757,26 +3670,12 @@
         document.getElementById('counter-line-count').textContent = text.length === 0 ? '0' : text.split(/\r\n|\r|\n/).length.toLocaleString();
     }
     function setCounterMode(mode) {
-        const btnJp = document.getElementById('counter-mode-jp'), btnEn = document.getElementById('counter-mode-en');
-        const cardChar = document.getElementById('counter-card-char'), cardWord = document.getElementById('counter-card-word');
-        const sourceLang = document.getElementById('counter-source-lang'), targetLang = document.getElementById('counter-target-lang');
-        if (mode === 'jp') {
-            btnJp.className = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-white text-indigo-600 shadow-sm'; btnEn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold text-slate-500 bg-transparent';
-            cardChar.className = 'bg-white p-4 rounded-2xl shadow-sm border-2 border-indigo-200 text-center'; cardWord.className = 'bg-white p-4 rounded-2xl shadow-sm border border-slate-100 text-center';
-            if (sourceLang.value === 'en') sourceLang.value = 'ja'; if (targetLang.value === 'ja') targetLang.value = 'en';
-        } else {
-            btnEn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-white text-indigo-600 shadow-sm'; btnJp.className = 'px-3 py-1.5 rounded-lg text-xs font-bold text-slate-500 bg-transparent';
-            cardWord.className = 'bg-white p-4 rounded-2xl shadow-sm border-2 border-indigo-200 text-center'; cardChar.className = 'bg-white p-4 rounded-2xl shadow-sm border border-slate-100 text-center';
-            if (sourceLang.value === 'ja') sourceLang.value = 'en'; if (targetLang.value === 'en') targetLang.value = 'ja';
-        }
+        const bJp = document.getElementById('counter-mode-jp'), bEn = document.getElementById('counter-mode-en'), cChar = document.getElementById('counter-card-char'), cWord = document.getElementById('counter-card-word'), sL = document.getElementById('counter-source-lang'), tL = document.getElementById('counter-target-lang');
+        if (mode === 'jp') { bJp.className = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-white text-indigo-600 shadow-sm'; bEn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold text-slate-500 bg-transparent'; cChar.className = 'bg-white p-4 rounded-2xl shadow-sm border-2 border-indigo-200 text-center'; cWord.className = 'bg-white p-4 rounded-2xl shadow-sm border border-slate-100 text-center'; if (sL.value === 'en') sL.value = 'ja'; if (tL.value === 'ja') tL.value = 'en'; }
+        else { bEn.className = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-white text-indigo-600 shadow-sm'; bJp.className = 'px-3 py-1.5 rounded-lg text-xs font-bold text-slate-500 bg-transparent'; cWord.className = 'bg-white p-4 rounded-2xl shadow-sm border-2 border-indigo-200 text-center'; cChar.className = 'bg-white p-4 rounded-2xl shadow-sm border border-slate-100 text-center'; if (sL.value === 'ja') sL.value = 'en'; if (tL.value === 'en') tL.value = 'ja'; }
     }
-    function clearCounterText() {
-        if (confirm('テキストを消去してもよろしいですか？')) { document.getElementById('counter-input').value = ''; document.getElementById('counter-trans-output').value = ''; updateTextCounts(); document.getElementById('counter-input').focus(); }
-    }
-    function copyCounterText() {
-        const t = document.getElementById('counter-input').value;
-        if (t) navigator.clipboard.writeText(t).then(() => alert('テキストをコピーしました。')).catch(() => alert('コピーに失敗しました。'));
-    }
+    function clearCounterText() { if (confirm('テキストを消去してもよろしいですか？')) { document.getElementById('counter-input').value = ''; document.getElementById('counter-trans-output').value = ''; updateTextCounts(); document.getElementById('counter-input').focus(); } }
+    function copyCounterText() { const t = document.getElementById('counter-input').value; if (t) navigator.clipboard.writeText(t).then(() => alert('テキストをコピーしました。')).catch(() => alert('コピーに失敗しました。')); }
     async function executeTranslation() {
         const text = document.getElementById('counter-input').value.trim(), out = document.getElementById('counter-trans-output'), btn = document.getElementById('counter-translate-btn');
         const source = document.getElementById('counter-source-lang').value, target = document.getElementById('counter-target-lang').value;
@@ -3787,47 +3686,153 @@
             const res = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${source}|${target}`);
             const data = await res.json();
             if (data.responseStatus === 200) out.value = data.responseData.translatedText;
-            else { out.value = '翻訳エラー: ' + (data.responseDetails || '不明なエラー'); alert('翻訳APIでエラーが発生しました。Google翻訳ボタンをご利用ください。'); }
+            else { out.value = '翻訳エラー: ' + (data.responseDetails || '不明なエラー'); alert('翻訳APIでエラーが発生しました。'); }
         } catch (_) { out.value = '通信エラーが発生しました。'; }
         finally { btn.disabled = false; btn.classList.remove('opacity-50', 'cursor-not-allowed'); }
     }
-    function openGoogleTranslate() {
-        const text = document.getElementById('counter-input').value.trim(); if (!text) { alert('テキストを入力してください。'); return; }
-        window.open(`https://translate.google.com/?sl=${document.getElementById('counter-source-lang').value}&tl=${document.getElementById('counter-target-lang').value}&text=${encodeURIComponent(text)}&op=translate`, '_blank');
-    }
+    function openGoogleTranslate() { const text = document.getElementById('counter-input').value.trim(); if (!text) { alert('テキストを入力してください。'); return; } window.open(`https://translate.google.com/?sl=${document.getElementById('counter-source-lang').value}&tl=${document.getElementById('counter-target-lang').value}&text=${encodeURIComponent(text)}&op=translate`, '_blank'); }
 
     // ==========================================
-    // ツール1: AeroShare ロジック（接続安定化・自動リトライ・チャンク転送版）
+    // ツール1: AeroShare フル強化版（P2P + 自動E2EE WSSリレー + KeepAlive + 別タブ競合回避）
     // ==========================================
     let peer = null, activeConnection = null, pendingConnection = null, pendingOutboundConn = null;
-    let connectTimeoutTimer = null, reqRetryTimer = null, peerReconnectTimer = null;
+    let activeTransport = null; // 'p2p' | 'wss'
+    let connectTimeoutTimer = null, reqRetryTimer = null, peerReconnectTimer = null, dcKeepAliveTimer = null;
     let peerReconnectAttempts = 0, idRetryCount = 0, outboundRetryCount = 0;
     let autoConnectAttempted = false, queuedTargetId = null;
     let knownPeers = {}, historyData = [];
-    try {
-        knownPeers = JSON.parse(localStorage.getItem('knownPeers') || '{}');
-        historyData = JSON.parse(localStorage.getItem('shareHistory') || '[]');
-    } catch (_) {}
+    try { knownPeers = JSON.parse(localStorage.getItem('knownPeers') || '{}'); historyData = JSON.parse(localStorage.getItem('shareHistory') || '[]'); } catch (_) {}
     let pendingDownloadUrl = null, html5QrCode = null;
     const incomingFiles = {};
+
+    // E2EE WSS リレー状態
+    const WSS_BROKERS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://test.mosquitto.org:8081/mqtt'];
+    const WSS_TOPIC_PREFIX = 'aeroshare-v2-e2ee';
+    let wssClient = null, wssReady = false, wssBrokerIndex = 0;
+    let wssSession = null; // { peerId, peerName, sessionId, aesKey, reqTimer, timeoutTimer, state: 'pending_out'|'pending_in'|'active' }
+    let ecdhKeyPair = null, ecdhPubJwk = null;
 
     const ui = {
         idDisplay: document.getElementById('my-id-display'), statusIndicator: document.getElementById('status-indicator'),
         targetInput: document.getElementById('target-id-input'), connectBtn: document.getElementById('connect-btn'),
+        connectModeSelect: document.getElementById('connect-mode-select'),
         connStatus: document.getElementById('connection-status'), fileInput: document.getElementById('file-input'),
         historyBody: document.getElementById('history-body'), noHistory: document.getElementById('no-history'),
         clearHistoryBtn: document.getElementById('clear-history-btn'), qrcode: document.getElementById('qrcode'),
         nameInput: document.getElementById('my-name-input'), nearbyList: document.getElementById('nearby-list'),
         setupView: document.getElementById('connect-setup-view'), activeView: document.getElementById('connect-active-view'),
-        activeDeviceName: document.getElementById('active-device-name'), disconnectBtn: document.getElementById('disconnect-btn'),
-        chatMessages: document.getElementById('chat-messages'), chatInput: document.getElementById('chat-input'),
-        chatSendBtn: document.getElementById('chat-send-btn'), sendingOverlay: document.getElementById('sending-overlay'),
-        transferProgressText: document.getElementById('transfer-progress-text'), previewArea: document.getElementById('receive-preview-area'),
-        previewImg: document.getElementById('preview-img'), previewIcon: document.getElementById('preview-icon'),
-        previewFilename: document.getElementById('preview-filename'), downloadBtn: document.getElementById('download-btn'),
-        authModal: document.getElementById('auth-modal'), authPeerName: document.getElementById('auth-peer-name'),
-        authAcceptBtn: document.getElementById('auth-accept-btn'), authRejectBtn: document.getElementById('auth-reject-btn')
+        activeDeviceName: document.getElementById('active-device-name'), activeTransportBadge: document.getElementById('active-transport-badge'),
+        disconnectBtn: document.getElementById('disconnect-btn'), chatMessages: document.getElementById('chat-messages'),
+        chatInput: document.getElementById('chat-input'), chatSendBtn: document.getElementById('chat-send-btn'),
+        sendingOverlay: document.getElementById('sending-overlay'), transferProgressText: document.getElementById('transfer-progress-text'),
+        previewArea: document.getElementById('receive-preview-area'), previewImg: document.getElementById('preview-img'),
+        previewIcon: document.getElementById('preview-icon'), previewFilename: document.getElementById('preview-filename'),
+        downloadBtn: document.getElementById('download-btn'), authModal: document.getElementById('auth-modal'),
+        authPeerName: document.getElementById('auth-peer-name'), authAcceptBtn: document.getElementById('auth-accept-btn'),
+        authRejectBtn: document.getElementById('auth-reject-btn')
     };
+
+    function appendIceLog(msg) {
+        const box = document.getElementById('ice-diag-log'); if (!box) return;
+        const line = document.createElement('div'); line.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+        box.appendChild(line);
+        while (box.children.length > 50) box.removeChild(box.firstChild);
+        box.scrollTop = box.scrollHeight;
+    }
+
+    function refreshTurnBadge() {
+        const badge = document.getElementById('turn-status-badge'); if (!badge) return;
+        const cfg = loadPeerTurnConfig();
+        const hasTurn = cfg && cfg.some(item => (Array.isArray(item.urls) ? item.urls : [item.urls]).some(u => /^turns?:/i.test(u)));
+        badge.textContent = hasTurn ? 'TURN設定済み' : '未設定 (自動WSS予備回線あり)';
+        badge.className = hasTurn ? 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700' : 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700';
+    }
+
+    async function applyTurnFromApiOrJson() {
+        const input = document.getElementById('turn-api-input').value.trim();
+        if (!input) { alert('URLまたはJSONを入力してください。'); return; }
+        try {
+            let servers;
+            if (input.startsWith('[') || input.startsWith('{')) servers = JSON.parse(input);
+            else if (/^https?:\/\//i.test(input)) {
+                appendIceLog('TURN認証情報を取得しています...');
+                const res = await fetch(input); if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                servers = await res.json();
+            } else throw new Error('有効なURLまたはJSONを入力してください。');
+            localStorage.setItem(PEER_TURN_STORAGE_KEY, JSON.stringify(servers));
+            refreshTurnBadge(); appendIceLog('TURN設定を保存しました。再接続します...'); initPeer();
+            alert('TURN設定を保存しました。');
+        } catch (err) { alert('読み込みに失敗しました: ' + err.message); }
+    }
+
+    function saveManualTurnConfig() {
+        const url = document.getElementById('turn-url-input').value.trim(), username = document.getElementById('turn-user-input').value.trim(), credential = document.getElementById('turn-cred-input').value.trim();
+        if (!/^turns?:/i.test(url) || !username || !credential) { alert('turn:（または turns:）で始まるURL、Username、Credentialをすべて入力してください。'); return; }
+        localStorage.setItem(PEER_TURN_STORAGE_KEY, JSON.stringify([{ urls: url, username, credential }]));
+        refreshTurnBadge(); appendIceLog('手動TURN設定を保存しました。再接続します...'); initPeer();
+        alert('TURN設定を保存しました。');
+    }
+
+    function clearTurnConfig() {
+        localStorage.removeItem(PEER_TURN_STORAGE_KEY);
+        refreshTurnBadge(); appendIceLog('TURN設定を消去しました。'); initPeer();
+    }
+
+    // ---- Web Crypto (ECDH P-256 + AES-GCM-256) ----
+    function arrayBufferToBase64(buffer) {
+        const bytes = new Uint8Array(buffer); let binary = '';
+        for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+        return btoa(binary);
+    }
+    function base64ToArrayBuffer(b64) {
+        const binary = atob(b64), bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return bytes.buffer;
+    }
+    async function ensureEcdhKeys() {
+        if (ecdhKeyPair && ecdhPubJwk) return true;
+        if (!window.crypto || !window.crypto.subtle) return false;
+        ecdhKeyPair = await window.crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveKey']);
+        ecdhPubJwk = await window.crypto.subtle.exportKey('jwk', ecdhKeyPair.publicKey);
+        return true;
+    }
+    async function deriveAesKey(remotePubJwk) {
+        const remoteKey = await window.crypto.subtle.importKey('jwk', remotePubJwk, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+        return window.crypto.subtle.deriveKey({ name: 'ECDH', public: remoteKey }, ecdhKeyPair.privateKey, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    }
+    async function encryptJsonPayload(aesKey, obj) {
+        const iv = window.crypto.getRandomValues(new Uint8Array(12));
+        const encoded = new TextEncoder().encode(JSON.stringify(obj));
+        const cipher = await window.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, encoded);
+        return { iv: arrayBufferToBase64(iv.buffer), ct: arrayBufferToBase64(cipher) };
+    }
+    async function decryptJsonPayload(aesKey, ivB64, ctB64) {
+        const iv = new Uint8Array(base64ToArrayBuffer(ivB64));
+        const plain = await window.crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aesKey, base64ToArrayBuffer(ctB64));
+        return JSON.parse(new TextDecoder().decode(plain));
+    }
+
+    // ---- 同一ブラウザ別タブ ID衝突回避 ----
+    function resolveUniqueTabIdAndStart() {
+        if (typeof BroadcastChannel === 'undefined') { startAeroShareServices(); return; }
+        const bc = new BroadcastChannel('aeroshare_tab_id_lock');
+        let conflict = false;
+        bc.onmessage = e => {
+            if (!e.data) return;
+            if (e.data.type === 'who-has' && e.data.id === myId) { bc.postMessage({ type: 'i-have', id: myId }); }
+            else if (e.data.type === 'i-have' && e.data.id === myId) { conflict = true; }
+        };
+        bc.postMessage({ type: 'who-has', id: myId });
+        setTimeout(() => {
+            if (conflict) {
+                myId = generateNewId();
+                ui.idDisplay.textContent = myId;
+                generateQR();
+                appendIceLog(`別タブとのID重複を回避し、一時ID (${myId}) を割り当てました`);
+            }
+            startAeroShareServices();
+        }, 160);
+    }
 
     try { initApp(); } catch (e) { console.error('AeroShare init error:', e); }
 
@@ -3838,41 +3843,51 @@
         return true;
     }
 
+    function updateOverallStatusBadge() {
+        const p2pOk = isPeerSocketHealthy(peer);
+        if (p2pOk && wssReady) setStatus('オンライン (P2P+予備)', 'text-emerald-600 bg-emerald-100/50 border-emerald-200/50', false);
+        else if (p2pOk) setStatus('オンライン', 'text-emerald-600 bg-emerald-100/50 border-emerald-200/50', false);
+        else if (wssReady) setStatus('リレー待機中', 'text-indigo-600 bg-indigo-100/50 border-indigo-200/50', false);
+        else setStatus('接続中', 'text-amber-600 bg-amber-100/50 border-amber-200/50', true);
+    }
+
     function destroyAeroPeerOnExit() {
         if (peer && !peer.destroyed) { try { peer.destroy(); } catch (_) {} }
+        if (wssClient) { try { wssClient.end(true); } catch (_) {} }
     }
 
     function initApp() {
+        refreshTurnBadge();
         ui.idDisplay.textContent = myId; ui.nameInput.value = myName;
         ui.nameInput.addEventListener('input', e => {
             myName = e.target.value.trim() || 'マイデバイス';
             try { localStorage.setItem('myPeerName', myName); } catch (_) {}
-            if (activeConnection && activeConnection.open) {
-                try { activeConnection.send({ type: 'identity', name: myName }); } catch (_) {}
-            }
+            if (activeTransport) sendTransportMessage({ type: 'identity', name: myName });
             if (typeof window.updateWhiteboardRoomName === 'function') window.updateWhiteboardRoomName(myName);
         });
-        renderHistory(); renderNearby(); generateQR(); initPeer();
+        renderHistory(); renderNearby(); generateQR();
+        resolveUniqueTabIdAndStart();
 
         ui.statusIndicator.style.cursor = 'pointer';
         ui.statusIndicator.title = 'タップしてサーバー接続を再確認';
         ui.statusIndicator.addEventListener('click', () => {
+            appendIceLog('手動再接続を実行...');
             if (!isPeerSocketHealthy(peer)) initPeer();
+            if (!wssReady) initWssRelay();
         });
 
         document.addEventListener('visibilitychange', () => {
             if (!document.hidden) {
                 if (!peer || peer.destroyed) initPeer();
                 else if (!isPeerSocketHealthy(peer)) {
-                    setStatus('再接続中', 'text-amber-600 bg-amber-100/50 border-amber-200/50', true);
-                    if (peer.disconnected) schedulePeerReconnect();
-                    else initPeer();
+                    if (peer.disconnected) schedulePeerReconnect(); else initPeer();
                 }
+                if (!wssClient || !wssClient.connected) initWssRelay();
             }
         });
         window.addEventListener('online', () => {
-            if (!peer || peer.destroyed) initPeer();
-            else if (!isPeerSocketHealthy(peer)) schedulePeerReconnect();
+            if (!peer || peer.destroyed) initPeer(); else if (!isPeerSocketHealthy(peer)) schedulePeerReconnect();
+            initWssRelay();
         });
         window.addEventListener('pagehide', destroyAeroPeerOnExit);
         window.addEventListener('beforeunload', destroyAeroPeerOnExit);
@@ -3889,79 +3904,203 @@
         document.getElementById('scan-qr-btn').addEventListener('click', toggleScanner);
     }
 
+    function startAeroShareServices() {
+        ensureEcdhKeys().catch(() => {});
+        initPeer();
+        initWssRelay();
+    }
+
+    // ---- E2EE MQTT over WSS リレー ----
+    function initWssRelay() {
+        if (typeof mqtt === 'undefined') { appendIceLog('WSSリレーライブラリ未読込'); return; }
+        if (wssClient) { try { wssClient.end(true); } catch (_) {} wssClient = null; }
+        wssReady = false;
+        const brokerUrl = WSS_BROKERS[wssBrokerIndex % WSS_BROKERS.length];
+        const clientId = `aero_${myId}_${Math.random().toString(36).slice(2, 7)}`;
+        try {
+            const client = mqtt.connect(brokerUrl, { clientId, clean: true, reconnectPeriod: 4000, connectTimeout: 8000 });
+            wssClient = client;
+            client.on('connect', () => {
+                if (wssClient !== client) return;
+                client.subscribe(`${WSS_TOPIC_PREFIX}/${myId}/inbox`, { qos: 1 }, err => {
+                    if (!err) {
+                        wssReady = true;
+                        appendIceLog(`E2EEリレー待機OK (${new URL(brokerUrl).hostname})`);
+                        updateOverallStatusBadge();
+                    }
+                });
+            });
+            client.on('message', (topic, payload) => {
+                if (wssClient !== client) return;
+                try { handleWssPacket(JSON.parse(payload.toString())); } catch (_) {}
+            });
+            client.on('error', () => {
+                if (wssClient !== client) return;
+                if (!wssReady) {
+                    wssBrokerIndex++;
+                    try { client.end(true); } catch (_) {}
+                    if (wssBrokerIndex < WSS_BROKERS.length * 2) setTimeout(initWssRelay, 1200);
+                }
+            });
+            client.on('offline', () => { if (wssClient === client) { wssReady = false; updateOverallStatusBadge(); } });
+        } catch (_) {}
+    }
+
+    function publishToPeerInbox(targetPeerId, obj) {
+        if (!wssClient || !wssReady) return false;
+        wssClient.publish(`${WSS_TOPIC_PREFIX}/${targetPeerId}/inbox`, JSON.stringify(obj), { qos: 1 });
+        return true;
+    }
+
+    async function handleWssPacket(pkt) {
+        if (!pkt || typeof pkt.kind !== 'string' || pkt.from === myId) return;
+
+        if (pkt.kind === 'wss-req') {
+            if (!(await ensureEcdhKeys())) return;
+            publishToPeerInbox(pkt.from, { kind: 'wss-ack', from: myId, sessionId: pkt.sessionId });
+            if (wssSession && wssSession.sessionId === pkt.sessionId && !ui.authModal.classList.contains('hidden')) return;
+            if (activeTransport) return; // 既に別の相手と通信中
+            const aesKey = await deriveAesKey(pkt.pubJwk);
+            wssSession = { peerId: pkt.from, peerName: pkt.name || pkt.from, sessionId: pkt.sessionId, aesKey, state: 'pending_in' };
+            pendingConnection = null;
+            ui.authPeerName.textContent = `${wssSession.peerName} (E2EEリレー)`;
+            ui.authModal.classList.remove('hidden'); ui.authModal.classList.add('flex');
+        }
+        else if (pkt.kind === 'wss-ack') {
+            if (wssSession && wssSession.state === 'pending_out' && wssSession.sessionId === pkt.sessionId) {
+                if (wssSession.reqTimer) { clearInterval(wssSession.reqTimer); wssSession.reqTimer = null; }
+            }
+        }
+        else if (pkt.kind === 'wss-res') {
+            if (!wssSession || wssSession.state !== 'pending_out' || wssSession.sessionId !== pkt.sessionId) return;
+            clearWssTimers();
+            if (pkt.status === 'accepted') {
+                wssSession.aesKey = await deriveAesKey(pkt.pubJwk);
+                wssSession.peerName = pkt.name || wssSession.peerId;
+                wssSession.state = 'active';
+                activeTransport = 'wss';
+                updateKnownPeers(wssSession.peerId, wssSession.peerName);
+                toggleConnectionView(true, wssSession.peerName, 'wss');
+                setConnStatus('', 'text-slate-500');
+                appendIceLog(`E2EEリレー接続確立 <-> ${wssSession.peerId}`);
+            } else {
+                wssSession = null;
+                setConnStatus('相手に接続が拒否されました', 'text-red-500');
+            }
+        }
+        else if (pkt.kind === 'wss-close') {
+            if (wssSession && wssSession.sessionId === pkt.sessionId) {
+                if (wssSession.state === 'pending_in') { wssSession = null; closeAuthModal(); }
+                else if (activeTransport === 'wss') {
+                    wssSession = null; activeTransport = null; toggleConnectionView(false);
+                    setConnStatus('相手とのE2EEリレー接続が切断されました', 'text-red-500');
+                }
+            }
+        }
+        else if (pkt.kind === 'wss-enc') {
+            if (!wssSession || wssSession.state !== 'active' || wssSession.sessionId !== pkt.sessionId || !wssSession.aesKey) return;
+            try {
+                const data = await decryptJsonPayload(wssSession.aesKey, pkt.iv, pkt.ct);
+                handleIncomingAppMessage(data, wssSession.peerId);
+            } catch (_) {}
+        }
+    }
+
+    function clearWssTimers() {
+        if (!wssSession) return;
+        if (wssSession.reqTimer) { clearInterval(wssSession.reqTimer); wssSession.reqTimer = null; }
+        if (wssSession.timeoutTimer) { clearTimeout(wssSession.timeoutTimer); wssSession.timeoutTimer = null; }
+    }
+
+    async function connectViaWssRelay(targetId) {
+        if (!wssClient || !wssReady) {
+            setConnStatus('E2EEリレーサーバーへ接続中です。数秒後にお試しください。', 'text-red-500');
+            initWssRelay();
+            return;
+        }
+        if (!(await ensureEcdhKeys())) {
+            setConnStatus('お使いの環境では暗号化APIを利用できないため、リレー接続できません。HTTPSまたはlocalhostで開いてください。', 'text-red-500');
+            return;
+        }
+        cleanupOutboundAttempt();
+        clearWssTimers();
+        const sessionId = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        wssSession = { peerId: targetId, peerName: targetId, sessionId, aesKey: null, state: 'pending_out', reqTimer: null, timeoutTimer: null };
+        setConnStatus('E2EEリレー経由で相手の応答を待機しています...', 'text-indigo-600');
+        appendIceLog(`E2EEリレー接続リクエスト送信 -> ${targetId}`);
+
+        const sendReq = () => {
+            if (wssSession && wssSession.state === 'pending_out' && wssSession.sessionId === sessionId) {
+                publishToPeerInbox(targetId, { kind: 'wss-req', from: myId, name: myName, sessionId, pubJwk: ecdhPubJwk });
+            }
+        };
+        sendReq();
+        let count = 0;
+        wssSession.reqTimer = setInterval(() => {
+            count++;
+            if (count >= 4 || !wssSession || wssSession.state !== 'pending_out') { if (wssSession?.reqTimer) { clearInterval(wssSession.reqTimer); wssSession.reqTimer = null; } }
+            else sendReq();
+        }, 2500);
+        wssSession.timeoutTimer = setTimeout(() => {
+            if (wssSession && wssSession.state === 'pending_out' && wssSession.sessionId === sessionId) {
+                clearWssTimers(); wssSession = null;
+                setConnStatus('相手から応答がありません。相手がオンラインか確認してください。', 'text-red-500');
+            }
+        }, 45000);
+    }
+
+    // ---- PeerJS (WebRTC P2P) ----
     function initPeer() {
-        if (typeof Peer === 'undefined') { setStatus('オフライン', 'text-red-600 bg-red-100/50 border-red-200/50', false); return; }
+        if (typeof Peer === 'undefined') { updateOverallStatusBadge(); return; }
         if (peerReconnectTimer) { clearTimeout(peerReconnectTimer); peerReconnectTimer = null; }
         peerReconnectAttempts = 0;
         if (peer && !peer.destroyed) { try { peer.destroy(); } catch (_) {} }
-        setStatus('接続中', 'text-slate-500 bg-slate-100/50 border-slate-200/50', true);
+        updateOverallStatusBadge();
         let candidate;
         try { candidate = new Peer(myId, getPeerOptions(1)); }
-        catch (error) {
-            setStatus('再接続待機', 'text-amber-600 bg-amber-100/50 border-amber-200/50', true);
-            setTimeout(() => { if (!peer || peer.destroyed) initPeer(); }, 3000);
-            return;
-        }
+        catch (_) { setTimeout(() => { if (!peer || peer.destroyed) initPeer(); }, 3000); return; }
         peer = candidate;
         candidate.on('open', () => {
             if (peer !== candidate) return;
             if (peerReconnectTimer) { clearTimeout(peerReconnectTimer); peerReconnectTimer = null; }
             peerReconnectAttempts = 0; idRetryCount = 0;
-            setStatus('オンライン', 'text-emerald-600 bg-emerald-100/50 border-emerald-200/50', false);
+            appendIceLog(`PeerJS オンライン (ID: ${myId})`);
+            updateOverallStatusBadge();
             checkUrlForAutoConnect();
-            if (queuedTargetId) {
-                const nextTarget = queuedTargetId; queuedTargetId = null;
-                ui.targetInput.value = nextTarget; connectToPeer();
-            }
+            if (queuedTargetId) { const nextTarget = queuedTargetId; queuedTargetId = null; ui.targetInput.value = nextTarget; connectToPeer(); }
         });
         candidate.on('connection', conn => { if (peer === candidate) setupConnection(conn, false); });
-        candidate.on('disconnected', () => {
-            if (peer !== candidate) return;
-            setStatus('再接続中', 'text-amber-600 bg-amber-100/50 border-amber-200/50', true);
-            schedulePeerReconnect();
-        });
+        candidate.on('disconnected', () => { if (peer === candidate) { updateOverallStatusBadge(); schedulePeerReconnect(); } });
         candidate.on('error', err => {
             if (peer !== candidate) return;
             if (err.type === 'peer-unavailable') {
                 queuedTargetId = null; cleanupOutboundAttempt();
-                setConnStatus('指定されたIDが見つかりません（相手がオフライン、またはIDが変更された可能性があります）', 'text-red-500');
+                if (ui.connectModeSelect?.value === 'auto' && wssReady && ui.targetInput.value.trim()) {
+                    appendIceLog('PeerJS側でID未検出 -> E2EEリレー接続を試行します');
+                    connectViaWssRelay(ui.targetInput.value.trim().toUpperCase());
+                } else {
+                    setConnStatus('指定されたIDが見つかりません（相手がオフラインの可能性があります）', 'text-red-500');
+                }
             } else if (err.type === 'unavailable-id') {
                 cleanupOutboundAttempt();
-                if (idRetryCount < 3) {
-                    idRetryCount++;
-                    setStatus(`待機中 (${idRetryCount}/3)`, 'text-amber-600 bg-amber-100/50 border-amber-200/50', true);
-                    setTimeout(() => { if (peer === candidate) initPeer(); }, 1500 * idRetryCount);
-                } else {
-                    idRetryCount = 0; myId = generateNewId();
-                    try { localStorage.setItem('myPeerId', myId); } catch (_) {}
-                    ui.idDisplay.textContent = myId; generateQR();
-                    setTimeout(() => { if (peer === candidate) initPeer(); }, 300);
-                }
+                if (idRetryCount < 3) { idRetryCount++; setTimeout(() => { if (peer === candidate) initPeer(); }, 1500 * idRetryCount); }
+                else { idRetryCount = 0; myId = generateNewId(); try { localStorage.setItem('myPeerId', myId); } catch (_) {} ui.idDisplay.textContent = myId; generateQR(); setTimeout(() => { if (peer === candidate) initPeer(); }, 300); }
             } else if (err.type === 'network' || err.type === 'server-error' || err.type === 'socket-error') {
-                setStatus('再接続待機', 'text-amber-600 bg-amber-100/50 border-amber-200/50', true);
-                setConnStatus('サーバーとの通信に失敗しました。再接続を試みています...', 'text-amber-600');
-                if (candidate.disconnected) schedulePeerReconnect();
-                else setTimeout(() => { if (peer === candidate && !isPeerSocketHealthy(candidate)) initPeer(); }, 3000);
+                updateOverallStatusBadge();
+                if (candidate.disconnected) schedulePeerReconnect(); else setTimeout(() => { if (peer === candidate && !isPeerSocketHealthy(candidate)) initPeer(); }, 3000);
             } else {
-                queuedTargetId = null; cleanupOutboundAttempt();
-                setStatus('エラー', 'text-red-600 bg-red-100/50 border-red-200/50', false);
+                queuedTargetId = null; cleanupOutboundAttempt(); updateOverallStatusBadge();
                 setConnStatus('接続エラーが発生しました。時間を置いてお試しください。', 'text-red-500');
             }
         });
-        candidate.on('close', () => {
-            if (peer !== candidate || candidate.destroyed) return;
-            setStatus('再接続中', 'text-amber-600 bg-amber-100/50 border-amber-200/50', true);
-            setTimeout(() => { if (peer === candidate && !candidate.destroyed) initPeer(); }, 2000);
-        });
+        candidate.on('close', () => { if (peer === candidate && !candidate.destroyed) { updateOverallStatusBadge(); setTimeout(() => { if (peer === candidate && !candidate.destroyed) initPeer(); }, 2000); } });
     }
 
     function schedulePeerReconnect() {
         if (peerReconnectTimer || !peer) return;
-        const candidate = peer, delay = Math.min(30000, 1000 * Math.pow(2, peerReconnectAttempts));
-        peerReconnectAttempts++;
+        const candidate = peer, delay = Math.min(30000, 1000 * Math.pow(2, peerReconnectAttempts)); peerReconnectAttempts++;
         peerReconnectTimer = setTimeout(() => {
-            peerReconnectTimer = null;
-            if (peer !== candidate || candidate.destroyed) return;
+            peerReconnectTimer = null; if (peer !== candidate || candidate.destroyed) return;
             if (!candidate.disconnected) { if (!isPeerSocketHealthy(candidate)) initPeer(); return; }
             try { candidate.reconnect(); } catch (_) { initPeer(); return; }
             if (candidate.disconnected) schedulePeerReconnect();
@@ -3973,11 +4112,7 @@
         if (connectTimeoutTimer) { clearTimeout(connectTimeoutTimer); connectTimeoutTimer = null; }
         if (reqRetryTimer) { clearInterval(reqRetryTimer); reqRetryTimer = null; }
     }
-    function cleanupOutboundAttempt() {
-        clearConnectTimeout();
-        if (pendingOutboundConn && pendingOutboundConn !== activeConnection) { try { pendingOutboundConn.close(); } catch (_) {} }
-        pendingOutboundConn = null;
-    }
+    function cleanupOutboundAttempt() { clearConnectTimeout(); if (pendingOutboundConn && pendingOutboundConn !== activeConnection) { try { pendingOutboundConn.close(); } catch (_) {} } pendingOutboundConn = null; }
 
     function switchTab(tabId) {
         ['device', 'connect', 'history'].forEach(t => {
@@ -3988,7 +4123,7 @@
     }
 
     function setStatus(text, containerClasses, showLoader = false) {
-        let iconHtml = showLoader ? `<div class="loader inline-block !border-t-current !border-current/30"></div>` : (text === 'オンライン' ? `<span class="relative flex h-2.5 w-2.5"><span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span><span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span></span>` : `<span class="h-2.5 w-2.5 rounded-full bg-current"></span>`);
+        let iconHtml = showLoader ? `<div class="loader inline-block !border-t-current !border-current/30"></div>` : (text.startsWith('オンライン') || text.startsWith('リレー') ? `<span class="relative flex h-2.5 w-2.5"><span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span><span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span></span>` : `<span class="h-2.5 w-2.5 rounded-full bg-current"></span>`);
         ui.statusIndicator.innerHTML = `${iconHtml} <span class="ml-1">${text}</span>`;
         ui.statusIndicator.className = `flex items-center px-3 py-1.5 rounded-full text-xs font-bold backdrop-blur-sm border transition-all ${containerClasses}`;
     }
@@ -4008,80 +4143,141 @@
 
     function copyMyId() { navigator.clipboard.writeText(myId).then(() => alert('IDをコピーしました。')); }
     function generateQR() { if (typeof QRCode === 'undefined') return; ui.qrcode.innerHTML = ''; new QRCode(ui.qrcode, { text: myId, width: 140, height: 140, colorDark: "#1e293b", colorLight: "#ffffff", correctLevel: QRCode.CorrectLevel.M }); }
-    function checkUrlForAutoConnect() {
-        if (autoConnectAttempted) return;
-        const p = new URLSearchParams(window.location.search).get('peer');
-        if (p && p !== myId) { autoConnectAttempted = true; ui.targetInput.value = p.trim().toUpperCase(); switchTab('connect'); outboundRetryCount = 0; connectToPeer(); }
-    }
+    function checkUrlForAutoConnect() { if (autoConnectAttempted) return; const p = new URLSearchParams(window.location.search).get('peer'); if (p && p !== myId) { autoConnectAttempted = true; ui.targetInput.value = p.trim().toUpperCase(); switchTab('connect'); outboundRetryCount = 0; connectToPeer(); } }
 
     function connectToPeer() {
         const targetId = ui.targetInput.value.trim().toUpperCase(); ui.targetInput.value = targetId;
         if (!targetId) { setConnStatus('相手のIDを入力してください', 'text-red-500'); return; }
         if (targetId === myId) { setConnStatus('自分自身のIDには接続できません', 'text-red-500'); return; }
+
+        const mode = ui.connectModeSelect ? ui.connectModeSelect.value : 'auto';
+        if (mode === 'relay') { connectViaWssRelay(targetId); return; }
+
         if (!isPeerSocketHealthy(peer)) {
+            if (mode === 'auto' && wssReady) {
+                appendIceLog('PeerJS未接続のためE2EEリレーで接続開始');
+                connectViaWssRelay(targetId);
+                return;
+            }
             queuedTargetId = targetId;
             setConnStatus('サーバーへの接続を整えています。完了次第自動で接続します...', 'text-amber-600');
             if (!peer || peer.destroyed || !peer.disconnected) initPeer(); else schedulePeerReconnect();
             return;
         }
-        queuedTargetId = null; cleanupOutboundAttempt();
+        queuedTargetId = null; cleanupOutboundAttempt(); clearWssTimers();
         if (activeConnection) { try { activeConnection.close(); } catch (_) {} activeConnection = null; }
-        setConnStatus(outboundRetryCount > 0 ? '接続を再試行しています...' : '接続を試みています...', 'text-indigo-500');
+        setConnStatus(outboundRetryCount > 0 ? 'P2P接続を再試行しています...' : 'P2P接続を試みています...', 'text-indigo-500');
+        appendIceLog(`P2P接続開始 -> ${targetId}`);
+
         let conn;
         try { conn = peer.connect(targetId, { reliable: true }); pendingOutboundConn = conn; setupConnection(conn, true); }
-        catch (_) { pendingOutboundConn = null; setConnStatus('接続を開始できませんでした。ネットワーク状態を確認して再試行してください。', 'text-red-500'); return; }
+        catch (_) {
+            pendingOutboundConn = null;
+            if (mode === 'auto' && wssReady) { connectViaWssRelay(targetId); return; }
+            setConnStatus('接続を開始できませんでした。', 'text-red-500'); return;
+        }
 
-        const openWaitMs = outboundRetryCount === 0 ? 10000 : 14000;
+        const waitMs = mode === 'auto' ? 8000 : 12000;
         connectTimeoutTimer = setTimeout(() => {
             if (pendingOutboundConn === conn && (!activeConnection || activeConnection !== conn)) {
-                if (outboundRetryCount < 1) { outboundRetryCount++; cleanupOutboundAttempt(); connectToPeer(); }
-                else { outboundRetryCount = 0; cleanupOutboundAttempt(); setConnStatus('接続がタイムアウトしました。相手のIDや通信環境を確認してください。', 'text-red-500'); }
+                if (mode === 'auto' && wssReady) {
+                    appendIceLog('P2P接続が時間切れ -> E2EEリレーへ自動切替します');
+                    cleanupOutboundAttempt();
+                    connectViaWssRelay(targetId);
+                } else if (outboundRetryCount < 1) {
+                    outboundRetryCount++; cleanupOutboundAttempt(); connectToPeer();
+                } else {
+                    outboundRetryCount = 0; cleanupOutboundAttempt();
+                    setConnStatus('接続がタイムアウトしました。E2EEリレー優先またはTURN設定をお試しください。', 'text-red-500');
+                }
             }
-        }, openWaitMs);
+        }, waitMs);
     }
 
-    function toggleConnectionView(isConnected, peerName = '') {
+    function startKeepAlive() {
+        stopKeepAlive();
+        dcKeepAliveTimer = setInterval(() => {
+            if (activeTransport === 'p2p' && activeConnection && activeConnection.open) {
+                try { activeConnection.send({ type: 'dc-ping' }); } catch (_) {}
+            } else if (activeTransport === 'wss' && wssSession && wssSession.state === 'active') {
+                sendTransportMessage({ type: 'dc-ping' });
+            }
+        }, 10000);
+    }
+    function stopKeepAlive() { if (dcKeepAliveTimer) { clearInterval(dcKeepAliveTimer); dcKeepAliveTimer = null; } }
+
+    function toggleConnectionView(isConnected, peerName = '', transportType = 'p2p') {
         if (isConnected) {
             ui.setupView.classList.add('hidden'); ui.activeView.classList.remove('hidden'); ui.activeView.classList.add('flex');
             ui.activeDeviceName.textContent = `接続先: ${peerName}`; ui.fileInput.disabled = false; ui.previewArea.classList.add('hidden');
-            ui.chatMessages.innerHTML = '<p class="text-[10px] uppercase tracking-widest text-center text-slate-400 py-4 font-bold">セキュアなP2P接続が確立されました</p>';
+            if (ui.activeTransportBadge) {
+                ui.activeTransportBadge.innerHTML = transportType === 'wss'
+                    ? '<span class="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse"></span> E2EE リレー暗号化接続中'
+                    : '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span> セキュア P2P 直接接続中';
+                ui.activeTransportBadge.className = transportType === 'wss' ? 'text-[10px] text-indigo-600 font-bold flex items-center gap-1' : 'text-[10px] text-emerald-500 font-bold flex items-center gap-1';
+            }
+            ui.chatMessages.innerHTML = `<p class="text-[10px] uppercase tracking-widest text-center text-slate-400 py-4 font-bold">${transportType === 'wss' ? 'エンドツーエンド暗号化リレー接続が確立されました' : 'セキュアなP2P直接接続が確立されました'}</p>`;
+            startKeepAlive();
         } else {
+            stopKeepAlive();
             ui.setupView.classList.remove('hidden'); ui.activeView.classList.add('hidden'); ui.activeView.classList.remove('flex');
             ui.fileInput.disabled = true; ui.sendingOverlay.classList.add('hidden');
             if (pendingDownloadUrl) { URL.revokeObjectURL(pendingDownloadUrl); pendingDownloadUrl = null; }
         }
     }
+
     function disconnectPeer() {
         queuedTargetId = null; outboundRetryCount = 0; cleanupOutboundAttempt();
+        if (activeTransport === 'wss' && wssSession) {
+            publishToPeerInbox(wssSession.peerId, { kind: 'wss-close', from: myId, sessionId: wssSession.sessionId });
+        }
+        clearWssTimers(); wssSession = null;
         if (activeConnection) { try { activeConnection.close(); } catch (_) {} activeConnection = null; }
-        toggleConnectionView(false); setConnStatus('接続を切断しました', 'text-slate-500');
+        activeTransport = null; toggleConnectionView(false); setConnStatus('接続を切断しました', 'text-slate-500');
     }
 
     function setupConnection(conn, isInitiator) {
         let iceDisconnectTimer = null, iceListenerAttached = false, reqAckReceived = false;
         function failIceConnection() {
             if (iceDisconnectTimer) { clearTimeout(iceDisconnectTimer); iceDisconnectTimer = null; }
+            const mode = ui.connectModeSelect ? ui.connectModeSelect.value : 'auto';
             if (pendingOutboundConn === conn) {
                 const target = conn.peer;
-                if (outboundRetryCount < 1) { outboundRetryCount++; cleanupOutboundAttempt(); ui.targetInput.value = target; connectToPeer(); }
-                else { outboundRetryCount = 0; cleanupOutboundAttempt(); setConnStatus('P2P接続を確立できませんでした。ネットワーク環境や相手の接続状態を確認してください。', 'text-red-500'); }
+                cleanupOutboundAttempt();
+                if (mode === 'auto' && wssReady) {
+                    appendIceLog('WebRTC ICE失敗 -> E2EEリレーへ自動切替します');
+                    connectViaWssRelay(target);
+                } else if (outboundRetryCount < 1) {
+                    outboundRetryCount++; ui.targetInput.value = target; connectToPeer();
+                } else {
+                    outboundRetryCount = 0;
+                    setConnStatus('P2P接続を確立できませんでした。E2EEリレーまたはTURNをお試しください。', 'text-red-500');
+                }
             } else if (pendingConnection === conn) {
                 pendingConnection = null; ui.authModal.classList.add('hidden'); ui.authModal.classList.remove('flex');
-                setConnStatus('相手とのP2P接続に失敗しました。ネットワーク環境を確認してください。', 'text-red-500');
+                setConnStatus('相手とのP2P接続に失敗しました。', 'text-red-500');
                 try { conn.close(); } catch (_) {}
             } else if (activeConnection === conn) {
-                activeConnection = null; try { conn.close(); } catch (_) {} toggleConnectionView(false);
+                activeConnection = null; activeTransport = null; try { conn.close(); } catch (_) {} toggleConnectionView(false);
                 setConnStatus('相手との接続が不安定になり切断されました。再接続してください。', 'text-red-500');
             }
         }
         function monitorIceConnection() {
             const pc = conn.peerConnection; if (!pc || iceListenerAttached) return; iceListenerAttached = true;
+            pc.addEventListener('icecandidate', e => {
+                if (e.candidate) {
+                    const m = e.candidate.candidate.match(/\btyp\s+(\w+)/);
+                    if (m) appendIceLog(`ICE候補: ${m[1]}${m[1] === 'relay' ? ' (TURN利用可)' : ''}`);
+                }
+            });
             pc.addEventListener('iceconnectionstatechange', () => {
                 const state = pc.iceConnectionState;
+                appendIceLog(`ICE状態: ${state}`);
                 if (state === 'connected' || state === 'completed') { if (iceDisconnectTimer) { clearTimeout(iceDisconnectTimer); iceDisconnectTimer = null; } }
                 else if (state === 'failed') failIceConnection();
                 else if (state === 'disconnected' && activeConnection === conn && !iceDisconnectTimer) {
                     setConnStatus('通信が不安定です。接続の復旧を試みています...', 'text-amber-600');
+                    try { if (typeof pc.restartIce === 'function') pc.restartIce(); } catch (_) {}
                     iceDisconnectTimer = setTimeout(() => { if (pc.iceConnectionState === 'disconnected') failIceConnection(); }, 10000);
                 }
             });
@@ -4101,7 +4297,7 @@
                 else sendReq();
             }, 2500);
             connectTimeoutTimer = setTimeout(() => {
-                if (pendingOutboundConn === conn) { cleanupOutboundAttempt(); setConnStatus('相手から承認応答がありません。相手の画面を確認してください。', 'text-red-500'); }
+                if (pendingOutboundConn === conn) { cleanupOutboundAttempt(); setConnStatus('相手から承認応答がありません。', 'text-red-500'); }
             }, 60000);
         });
         conn.on('data', data => {
@@ -4114,60 +4310,106 @@
                 }
                 if (pendingConnection === conn && !ui.authModal.classList.contains('hidden')) return;
                 if (pendingConnection && pendingConnection !== conn) { try { pendingConnection.close(); } catch (_) {} }
-                pendingConnection = conn; ui.authPeerName.textContent = data.name || conn.peer;
+                pendingConnection = conn; wssSession = null; ui.authPeerName.textContent = data.name || conn.peer;
                 ui.authModal.classList.remove('hidden'); ui.authModal.classList.add('flex');
             } else if (data.type === 'req-ack' && pendingOutboundConn === conn) {
                 reqAckReceived = true; if (reqRetryTimer) { clearInterval(reqRetryTimer); reqRetryTimer = null; }
             } else if (data.type === 'res-connect' && pendingOutboundConn === conn) {
                 clearConnectTimeout(); outboundRetryCount = 0;
-                if (data.status === 'accepted') { pendingOutboundConn = null; activeConnection = conn; updateKnownPeers(conn.peer, data.name || conn.peer); toggleConnectionView(true, data.name || conn.peer); setConnStatus('', 'text-slate-500'); }
-                else { cleanupOutboundAttempt(); setConnStatus('相手に接続が拒否されました', 'text-red-500'); try { conn.close(); } catch (_) {} }
-            } else if (data.type === 'identity') {
-                updateKnownPeers(conn.peer, data.name); if (activeConnection === conn) ui.activeDeviceName.textContent = `接続先: ${data.name}`;
-            } else if (data.type === 'file') {
-                receiveFileFromBlob(data.filename, data.filetype || '', new Blob([data.data], { type: data.filetype || 'application/octet-stream' }), conn.peer);
-            } else if (data.type === 'file-start') {
-                incomingFiles[data.id] = { filename: data.filename, filetype: data.filetype || 'application/octet-stream', totalChunks: data.totalChunks, chunks: new Array(data.totalChunks), receivedCount: 0 };
-            } else if (data.type === 'file-chunk') {
-                const t = incomingFiles[data.id]; if (t && t.chunks[data.index] === undefined) { t.chunks[data.index] = data.data; t.receivedCount++; }
-            } else if (data.type === 'file-end') {
-                const t = incomingFiles[data.id];
-                if (t) {
-                    if (t.receivedCount === t.totalChunks) receiveFileFromBlob(t.filename, t.filetype, new Blob(t.chunks, { type: t.filetype }), conn.peer);
-                    else alert('ファイルの一部データの受信に失敗しました。再送信してください。');
-                    delete incomingFiles[data.id];
+                if (data.status === 'accepted') {
+                    pendingOutboundConn = null; activeConnection = conn; activeTransport = 'p2p';
+                    updateKnownPeers(conn.peer, data.name || conn.peer);
+                    toggleConnectionView(true, data.name || conn.peer, 'p2p'); setConnStatus('', 'text-slate-500');
+                } else {
+                    cleanupOutboundAttempt(); setConnStatus('相手に接続が拒否されました', 'text-red-500'); try { conn.close(); } catch (_) {}
                 }
-            } else if (data.type === 'chat') { appendChatMessage(data.text, 'other'); }
+            } else {
+                handleIncomingAppMessage(data, conn.peer);
+            }
         });
         conn.on('error', () => { if (pendingOutboundConn === conn || activeConnection === conn) failIceConnection(); });
         conn.on('close', () => {
             if (iceDisconnectTimer) { clearTimeout(iceDisconnectTimer); iceDisconnectTimer = null; }
             if (pendingOutboundConn === conn) clearConnectTimeout();
-            if (activeConnection === conn) { activeConnection = null; toggleConnectionView(false); setConnStatus('相手との接続が切断されました', 'text-red-500'); }
+            if (activeConnection === conn) { activeConnection = null; activeTransport = null; toggleConnectionView(false); setConnStatus('相手との接続が切断されました', 'text-red-500'); }
             else if (pendingConnection === conn) { pendingConnection = null; ui.authModal.classList.add('hidden'); ui.authModal.classList.remove('flex'); }
             else if (pendingOutboundConn === conn) { pendingOutboundConn = null; if (!ui.connStatus.textContent) setConnStatus('接続に失敗しました', 'text-red-500'); }
         });
     }
 
+    function handleIncomingAppMessage(data, fromPeer) {
+        if (data.type === 'dc-ping') { sendTransportMessage({ type: 'dc-pong' }); return; }
+        if (data.type === 'dc-pong') return;
+        if (data.type === 'identity') {
+            updateKnownPeers(fromPeer, data.name);
+            ui.activeDeviceName.textContent = `接続先: ${data.name}`;
+        } else if (data.type === 'file') {
+            receiveFileFromBlob(data.filename, data.filetype || '', new Blob([data.data], { type: data.filetype || 'application/octet-stream' }), fromPeer);
+        } else if (data.type === 'file-start') {
+            incomingFiles[data.id] = { filename: data.filename, filetype: data.filetype || 'application/octet-stream', totalChunks: data.totalChunks, chunks: new Array(data.totalChunks), receivedCount: 0 };
+        } else if (data.type === 'file-chunk') {
+            const t = incomingFiles[data.id];
+            if (t && t.chunks[data.index] === undefined) {
+                t.chunks[data.index] = typeof data.data === 'string' ? base64ToArrayBuffer(data.data) : data.data;
+                t.receivedCount++;
+            }
+        } else if (data.type === 'file-end') {
+            const t = incomingFiles[data.id];
+            if (t) {
+                if (t.receivedCount === t.totalChunks) receiveFileFromBlob(t.filename, t.filetype, new Blob(t.chunks, { type: t.filetype }), fromPeer);
+                else alert('ファイルの一部データの受信に失敗しました。再送信してください。');
+                delete incomingFiles[data.id];
+            }
+        } else if (data.type === 'chat') {
+            appendChatMessage(data.text, 'other');
+        }
+    }
+
+    async function sendTransportMessage(obj) {
+        if (activeTransport === 'p2p' && activeConnection && activeConnection.open) {
+            activeConnection.send(obj);
+            return true;
+        }
+        if (activeTransport === 'wss' && wssSession && wssSession.state === 'active' && wssSession.aesKey) {
+            const enc = await encryptJsonPayload(wssSession.aesKey, obj);
+            return publishToPeerInbox(wssSession.peerId, { kind: 'wss-enc', from: myId, sessionId: wssSession.sessionId, iv: enc.iv, ct: enc.ct });
+        }
+        return false;
+    }
+
     function acceptConnection() {
-        if (!pendingConnection) return;
-        if (activeConnection && activeConnection !== pendingConnection) { try { activeConnection.close(); } catch (_) {} }
-        try { pendingConnection.send({ type: 'res-connect', status: 'accepted', name: myName }); }
-        catch (_) { alert('接続応答の送信に失敗しました。'); closeAuthModal(); return; }
-        activeConnection = pendingConnection; const pName = ui.authPeerName.textContent;
-        updateKnownPeers(pendingConnection.peer, pName); toggleConnectionView(true, pName); switchTab('connect'); closeAuthModal();
+        if (pendingConnection) {
+            if (activeConnection && activeConnection !== pendingConnection) { try { activeConnection.close(); } catch (_) {} }
+            try { pendingConnection.send({ type: 'res-connect', status: 'accepted', name: myName }); }
+            catch (_) { alert('接続応答の送信に失敗しました。'); closeAuthModal(); return; }
+            activeConnection = pendingConnection; activeTransport = 'p2p';
+            const pName = ui.authPeerName.textContent;
+            updateKnownPeers(pendingConnection.peer, pName); toggleConnectionView(true, pName, 'p2p'); switchTab('connect'); closeAuthModal();
+        } else if (wssSession && wssSession.state === 'pending_in') {
+            publishToPeerInbox(wssSession.peerId, { kind: 'wss-res', status: 'accepted', from: myId, name: myName, sessionId: wssSession.sessionId, pubJwk: ecdhPubJwk });
+            wssSession.state = 'active'; activeTransport = 'wss';
+            updateKnownPeers(wssSession.peerId, wssSession.peerName);
+            toggleConnectionView(true, wssSession.peerName, 'wss'); switchTab('connect'); closeAuthModal();
+        }
     }
     function rejectConnection() {
-        if (!pendingConnection) return;
-        try { pendingConnection.send({ type: 'res-connect', status: 'rejected' }); } catch (_) {}
-        const c = pendingConnection; setTimeout(() => { try { c.close(); } catch (_) {} }, 300); closeAuthModal();
+        if (pendingConnection) {
+            try { pendingConnection.send({ type: 'res-connect', status: 'rejected' }); } catch (_) {}
+            const c = pendingConnection; setTimeout(() => { try { c.close(); } catch (_) {} }, 300); closeAuthModal();
+        } else if (wssSession && wssSession.state === 'pending_in') {
+            publishToPeerInbox(wssSession.peerId, { kind: 'wss-res', status: 'rejected', from: myId, sessionId: wssSession.sessionId });
+            wssSession = null; closeAuthModal();
+        }
     }
     function closeAuthModal() { ui.authModal.classList.add('hidden'); ui.authModal.classList.remove('flex'); pendingConnection = null; }
 
-    function sendChatMessage() {
-        const text = ui.chatInput.value.trim(); if (!text || !activeConnection || !activeConnection.open) return;
-        try { activeConnection.send({ type: 'chat', text }); appendChatMessage(text, 'me'); ui.chatInput.value = ''; }
-        catch (_) { alert('メッセージの送信に失敗しました。'); }
+    async function sendChatMessage() {
+        const text = ui.chatInput.value.trim(); if (!text || !activeTransport) return;
+        try {
+            const ok = await sendTransportMessage({ type: 'chat', text });
+            if (!ok) throw new Error();
+            appendChatMessage(text, 'me'); ui.chatInput.value = '';
+        } catch (_) { alert('メッセージの送信に失敗しました。'); }
     }
     function appendChatMessage(text, sender) {
         const div = document.createElement('div');
@@ -4176,23 +4418,33 @@
     }
 
     async function handleFileSelect(e) {
-        const file = e.target.files[0]; if (!file || !activeConnection || !activeConnection.open) return;
+        const file = e.target.files[0]; if (!file || !activeTransport) return;
+        if (activeTransport === 'wss' && file.size > 20 * 1024 * 1024) {
+            alert('E2EEリレー接続時は20MB以下のファイルに対応しています。'); ui.fileInput.value = ''; return;
+        }
         ui.sendingOverlay.classList.remove('hidden'); ui.transferProgressText.textContent = 'ファイルを読み込み中...';
         try {
-            const buf = await file.arrayBuffer(), CHUNK_SIZE = 65536, totalChunks = Math.max(1, Math.ceil(buf.byteLength / CHUNK_SIZE));
+            const buf = await file.arrayBuffer();
+            const isWss = activeTransport === 'wss';
+            const CHUNK_SIZE = isWss ? 32768 : 65536;
+            const totalChunks = Math.max(1, Math.ceil(buf.byteLength / CHUNK_SIZE));
             const id = Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-            activeConnection.send({ type: 'file-start', id, filename: file.name, filetype: file.type, size: buf.byteLength, totalChunks });
-            const dc = activeConnection.dataChannel;
+            const targetPeerId = isWss ? wssSession.peerId : activeConnection.peer;
+
+            await sendTransportMessage({ type: 'file-start', id, filename: file.name, filetype: file.type, size: buf.byteLength, totalChunks });
+            const dc = !isWss && activeConnection ? activeConnection.dataChannel : null;
+
             for (let i = 0; i < totalChunks; i++) {
-                if (!activeConnection || !activeConnection.open) throw new Error('転送中に接続が切断されました。');
+                if (!activeTransport) throw new Error('転送中に接続が切断されました。');
                 if (dc && dc.bufferedAmount > 1048576) await new Promise(r => setTimeout(r, 25));
-                const start = i * CHUNK_SIZE;
-                activeConnection.send({ type: 'file-chunk', id, index: i, data: buf.slice(start, Math.min(start + CHUNK_SIZE, buf.byteLength)) });
+                const start = i * CHUNK_SIZE, slice = buf.slice(start, Math.min(start + CHUNK_SIZE, buf.byteLength));
+                await sendTransportMessage({ type: 'file-chunk', id, index: i, data: isWss ? arrayBufferToBase64(slice) : slice });
                 ui.transferProgressText.textContent = `ファイルを送信中... (${Math.round(((i + 1) / totalChunks) * 100)}%)`;
-                if (i % 8 === 0) await new Promise(r => setTimeout(r, 0));
+                if (isWss) await new Promise(r => setTimeout(r, 15));
+                else if (i % 8 === 0) await new Promise(r => setTimeout(r, 0));
             }
-            activeConnection.send({ type: 'file-end', id });
-            appendChatMessage(`📁 ファイルを送信: ${file.name}`, 'me'); saveHistory('送信', file.name, activeConnection.peer);
+            await sendTransportMessage({ type: 'file-end', id });
+            appendChatMessage(`📁 ファイルを送信: ${file.name}`, 'me'); saveHistory('送信', file.name, targetPeerId);
         } catch (err) { alert(err.message || 'ファイルの送信に失敗しました。'); }
         finally { ui.sendingOverlay.classList.add('hidden'); ui.transferProgressText.textContent = 'ファイルを送信中...'; ui.fileInput.value = ''; }
     }
