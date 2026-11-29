@@ -3047,13 +3047,14 @@
                 updateRoomDialog();
             }
             function roomPeerOptions() { return getPeerOptions(1); }
+            function canReconnectRoomPeer() { return ['creating', 'host', 'joining', 'guest'].includes(roomRole); }
             function scheduleRoomPeerReconnect(candidate) {
-                if (roomPeerReconnectTimer || candidate !== roomPeer || (roomRole !== 'creating' && roomRole !== 'host')) return;
+                if (roomPeerReconnectTimer || candidate !== roomPeer || !canReconnectRoomPeer()) return;
                 const delay = Math.min(30000, 1500 * Math.pow(2, roomPeerReconnectAttempts));
                 roomPeerReconnectAttempts++;
                 roomPeerReconnectTimer = setTimeout(() => {
                     roomPeerReconnectTimer = null;
-                    if (candidate !== roomPeer || candidate.destroyed || (roomRole !== 'creating' && roomRole !== 'host')) return;
+                    if (candidate !== roomPeer || candidate.destroyed || !canReconnectRoomPeer()) return;
                     if (!candidate.disconnected) return;
                     try { candidate.reconnect(); } catch (_) { setRoomMessage('部屋サーバーへの再接続を続けています...', true); }
                     if (candidate.disconnected) scheduleRoomPeerReconnect(candidate);
@@ -3341,17 +3342,34 @@
                 try { guestPeer = new Peer(roomPeerOptions()); } catch (error) { cleanupRoom(`部屋への接続に失敗しました: ${error.message}`); return; }
                 roomPeer = guestPeer;
                 roomJoinTimeout = setTimeout(() => {
-                    if ((roomRole === 'joining' || (roomRole === 'guest' && !roomReady)) && token === roomCreateAttempt) cleanupRoom('部屋への接続がタイムアウトしました。部屋コードや通信環境を確認してください。');
+                    if ((roomRole === 'joining' || (roomRole === 'guest' && !roomReady)) && token === roomCreateAttempt) cleanupRoom('部屋サーバーに接続できませんでした。インターネット接続と部屋コードを確認してください。');
                 }, 25000);
+                let guestConnectionStarted = false;
                 guestPeer.on('open', () => {
                     if (guestPeer !== roomPeer || token !== roomCreateAttempt) return;
+                    if (roomPeerReconnectTimer) { clearTimeout(roomPeerReconnectTimer); roomPeerReconnectTimer = null; }
+                    roomPeerReconnectAttempts = 0;
+                    if (guestConnectionStarted) return;
+                    guestConnectionStarted = true;
                     try { attachGuestConnection(guestPeer.connect(code, { reliable: true }), code); }
                     catch (error) { cleanupRoom(`部屋への接続に失敗しました: ${error.message}`); }
                 });
+                guestPeer.on('disconnected', () => {
+                    if (guestPeer !== roomPeer || token !== roomCreateAttempt) return;
+                    setRoomMessage('部屋サーバーとの接続が切れました。再接続しています...', true);
+                    scheduleRoomPeerReconnect(guestPeer);
+                });
                 guestPeer.on('error', error => {
                     if (guestPeer !== roomPeer || token !== roomCreateAttempt) return;
+                    if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(error.type)) {
+                        setRoomMessage('部屋サーバーとの通信を復旧しています...', true);
+                        scheduleRoomPeerReconnect(guestPeer); return;
+                    }
                     if (error.type === 'peer-unavailable') cleanupRoom('指定された部屋が見つかりません。部屋コードが正しいか、ホストが開いているか確認してください。');
                     else cleanupRoom(`部屋への接続に失敗しました: ${error.message || error.type}`);
+                });
+                guestPeer.on('close', () => {
+                    if (guestPeer === roomPeer && (roomRole === 'joining' || roomRole === 'guest')) cleanupRoom('部屋サーバーとの接続が終了しました。');
                 });
             };
             window.addEventListener('pagehide', () => { if (roomRole !== 'none') cleanupRoom(); });
@@ -3702,8 +3720,9 @@
     let autoConnectAttempted = false, queuedTargetId = null;
     let knownPeers = {}, historyData = [];
     try { knownPeers = JSON.parse(localStorage.getItem('knownPeers') || '{}'); historyData = JSON.parse(localStorage.getItem('shareHistory') || '[]'); } catch (_) {}
+    const MAX_WSS_FILE_SIZE = 100 * 1024 * 1024;
     let pendingDownloadUrl = null, html5QrCode = null;
-    const incomingFiles = {};
+    const incomingFiles = new Map();
 
     // E2EE WSS リレー状態
     const WSS_BROKERS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://test.mosquitto.org:8081/mqtt'];
@@ -3920,6 +3939,7 @@
         try {
             const client = mqtt.connect(brokerUrl, { clientId, clean: true, reconnectPeriod: 4000, connectTimeout: 8000 });
             wssClient = client;
+            let incomingPacketQueue = Promise.resolve();
             client.on('connect', () => {
                 if (wssClient !== client) return;
                 client.subscribe(`${WSS_TOPIC_PREFIX}/${myId}/inbox`, { qos: 1 }, err => {
@@ -3932,7 +3952,10 @@
             });
             client.on('message', (topic, payload) => {
                 if (wssClient !== client) return;
-                try { handleWssPacket(JSON.parse(payload.toString())); } catch (_) {}
+                incomingPacketQueue = incomingPacketQueue.then(() => {
+                    if (wssClient !== client) return;
+                    return handleWssPacket(JSON.parse(payload.toString()));
+                }).catch(error => console.error('E2EE relay message processing failed:', error));
             });
             client.on('error', () => {
                 if (wssClient !== client) return;
@@ -4220,6 +4243,7 @@
             startKeepAlive();
         } else {
             stopKeepAlive();
+            incomingFiles.clear();
             ui.setupView.classList.remove('hidden'); ui.activeView.classList.add('hidden'); ui.activeView.classList.remove('flex');
             ui.fileInput.disabled = true; ui.sendingOverlay.classList.add('hidden');
             if (pendingDownloadUrl) { URL.revokeObjectURL(pendingDownloadUrl); pendingDownloadUrl = null; }
@@ -4346,23 +4370,48 @@
         } else if (data.type === 'file') {
             receiveFileFromBlob(data.filename, data.filetype || '', new Blob([data.data], { type: data.filetype || 'application/octet-stream' }), fromPeer);
         } else if (data.type === 'file-start') {
-            incomingFiles[data.id] = { filename: data.filename, filetype: data.filetype || 'application/octet-stream', totalChunks: data.totalChunks, chunks: new Array(data.totalChunks), receivedCount: 0 };
+            if (typeof data.id !== 'string' || !Number.isSafeInteger(data.totalChunks) || data.totalChunks < 1 || data.totalChunks > 1000000) return;
+            const transferKey = `${fromPeer}:${data.id}`;
+            incomingFiles.set(transferKey, {
+                filename: typeof data.filename === 'string' ? data.filename : 'received-file',
+                filetype: typeof data.filetype === 'string' && data.filetype ? data.filetype : 'application/octet-stream',
+                size: Number.isSafeInteger(data.size) && data.size >= 0 ? data.size : null,
+                totalChunks: data.totalChunks,
+                chunks: new Array(data.totalChunks),
+                receivedCount: 0
+            });
         } else if (data.type === 'file-chunk') {
-            const t = incomingFiles[data.id];
-            if (t && t.chunks[data.index] === undefined) {
-                t.chunks[data.index] = typeof data.data === 'string' ? base64ToArrayBuffer(data.data) : data.data;
+            if (typeof data.id !== 'string' || !Number.isSafeInteger(data.index)) return;
+            const t = incomingFiles.get(`${fromPeer}:${data.id}`);
+            if (t && data.index >= 0 && data.index < t.totalChunks && t.chunks[data.index] === undefined) {
+                const chunk = normalizeReceivedFileChunk(data.data);
+                if (!chunk) return;
+                t.chunks[data.index] = chunk;
                 t.receivedCount++;
             }
         } else if (data.type === 'file-end') {
-            const t = incomingFiles[data.id];
+            if (typeof data.id !== 'string') return;
+            const transferKey = `${fromPeer}:${data.id}`;
+            const t = incomingFiles.get(transferKey);
             if (t) {
-                if (t.receivedCount === t.totalChunks) receiveFileFromBlob(t.filename, t.filetype, new Blob(t.chunks, { type: t.filetype }), fromPeer);
+                const blob = new Blob(t.chunks, { type: t.filetype });
+                if (t.receivedCount === t.totalChunks && (t.size === null || blob.size === t.size)) receiveFileFromBlob(t.filename, t.filetype, blob, fromPeer);
                 else alert('ファイルの一部データの受信に失敗しました。再送信してください。');
-                delete incomingFiles[data.id];
+                incomingFiles.delete(transferKey);
             }
         } else if (data.type === 'chat') {
             appendChatMessage(data.text, 'other');
         }
+    }
+
+    function normalizeReceivedFileChunk(data) {
+        if (typeof data === 'string') {
+            try { return base64ToArrayBuffer(data); }
+            catch (error) { console.error('Invalid encoded file chunk:', error); return null; }
+        }
+        if (data instanceof ArrayBuffer || (typeof Blob !== 'undefined' && data instanceof Blob)) return data;
+        if (ArrayBuffer.isView(data)) return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+        return null;
     }
 
     async function sendTransportMessage(obj) {
@@ -4418,32 +4467,48 @@
     }
 
     async function handleFileSelect(e) {
-        const file = e.target.files[0]; if (!file || !activeTransport) return;
-        if (activeTransport === 'wss' && file.size > 20 * 1024 * 1024) {
-            alert('E2EEリレー接続時は20MB以下のファイルに対応しています。'); ui.fileInput.value = ''; return;
+        const file = e.target.files[0], transport = activeTransport;
+        if (!file || !transport) return;
+        const isWss = transport === 'wss', connection = activeConnection, session = wssSession;
+        if (isWss && file.size > MAX_WSS_FILE_SIZE) {
+            alert('E2EEリレー接続時は100MB以下のファイルに対応しています。さらに大きい動画はP2P直接接続で送信してください。'); ui.fileInput.value = ''; return;
         }
+        const targetPeerId = isWss ? session && session.peerId : connection && connection.peer;
+        const sameTransferConnection = () => activeTransport === transport && (
+            isWss
+                ? wssSession === session && session && session.state === 'active'
+                : activeConnection === connection && connection && connection.open
+        );
+        const sendFileMessage = async message => {
+            if (!sameTransferConnection()) throw new Error('転送中に接続が切断されました。');
+            if (!(await sendTransportMessage(message))) throw new Error('ファイルデータを送信できませんでした。');
+        };
+        const CHUNK_SIZE = 32 * 1024;
+        const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+        const id = Date.now() + '_' + Math.random().toString(36).substring(2, 7);
         ui.sendingOverlay.classList.remove('hidden'); ui.transferProgressText.textContent = 'ファイルを読み込み中...';
         try {
-            const buf = await file.arrayBuffer();
-            const isWss = activeTransport === 'wss';
-            const CHUNK_SIZE = isWss ? 32768 : 65536;
-            const totalChunks = Math.max(1, Math.ceil(buf.byteLength / CHUNK_SIZE));
-            const id = Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-            const targetPeerId = isWss ? wssSession.peerId : activeConnection.peer;
-
-            await sendTransportMessage({ type: 'file-start', id, filename: file.name, filetype: file.type, size: buf.byteLength, totalChunks });
-            const dc = !isWss && activeConnection ? activeConnection.dataChannel : null;
+            await sendFileMessage({ type: 'file-start', id, filename: file.name, filetype: file.type, size: file.size, totalChunks });
+            const dc = !isWss && connection ? connection.dataChannel : null;
 
             for (let i = 0; i < totalChunks; i++) {
-                if (!activeTransport) throw new Error('転送中に接続が切断されました。');
-                if (dc && dc.bufferedAmount > 1048576) await new Promise(r => setTimeout(r, 25));
-                const start = i * CHUNK_SIZE, slice = buf.slice(start, Math.min(start + CHUNK_SIZE, buf.byteLength));
-                await sendTransportMessage({ type: 'file-chunk', id, index: i, data: isWss ? arrayBufferToBase64(slice) : slice });
+                if (!sameTransferConnection()) throw new Error('転送中に接続が切断されました。');
+                if (dc) {
+                    const waitStarted = Date.now();
+                    while (dc.bufferedAmount > 512 * 1024) {
+                        if (!sameTransferConnection() || dc.readyState !== 'open') throw new Error('転送中に接続が切断されました。');
+                        if (Date.now() - waitStarted > 30000) throw new Error('通信が混雑しているため、ファイル転送を中止しました。');
+                        await new Promise(r => setTimeout(r, 25));
+                    }
+                }
+                const start = i * CHUNK_SIZE;
+                const slice = await file.slice(start, Math.min(start + CHUNK_SIZE, file.size)).arrayBuffer();
+                await sendFileMessage({ type: 'file-chunk', id, index: i, data: isWss ? arrayBufferToBase64(slice) : slice });
                 ui.transferProgressText.textContent = `ファイルを送信中... (${Math.round(((i + 1) / totalChunks) * 100)}%)`;
                 if (isWss) await new Promise(r => setTimeout(r, 15));
-                else if (i % 8 === 0) await new Promise(r => setTimeout(r, 0));
+                else if (i % 8 === 7) await new Promise(r => setTimeout(r, 0));
             }
-            await sendTransportMessage({ type: 'file-end', id });
+            await sendFileMessage({ type: 'file-end', id });
             appendChatMessage(`📁 ファイルを送信: ${file.name}`, 'me'); saveHistory('送信', file.name, targetPeerId);
         } catch (err) { alert(err.message || 'ファイルの送信に失敗しました。'); }
         finally { ui.sendingOverlay.classList.add('hidden'); ui.transferProgressText.textContent = 'ファイルを送信中...'; ui.fileInput.value = ''; }
